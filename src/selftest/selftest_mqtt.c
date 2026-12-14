@@ -2,6 +2,7 @@
 
 #include "selftest_local.h"
 #include "../hal/hal_wifi.h"
+#include "../mqtt/new_mqtt.h"
 
 void SIM_ClearAndPrepareForMQTTTesting(const char *clientName, const char *groupName) {
 	SIM_ClearOBK(0);
@@ -23,7 +24,7 @@ void Test_MQTT_Get_And_Reply() {
 	char buffer[512];
 	char buffer2[512];
 
-	int maxChannelsToTest = 15;
+	int maxChannelsToTest = CHANNEL_MAX;
 
 	for (int i = 0; i < maxChannelsToTest; i++) {
 		sprintf(buffer, "setChannel %i %i", i, (i * 7 + 10));
@@ -44,6 +45,170 @@ void Test_MQTT_Get_And_Reply() {
 		SIM_ClearMQTTHistory();
 	}
 }
+static int lifecycleCallbackCount;
+
+static int Test_MQTT_LifecycleCallback(obk_mqtt_request_t *request) {
+	(void)request;
+	lifecycleCallbackCount++;
+	return 1;
+}
+
+void Test_MQTT_CallbackLifecycle(void) {
+	SIM_ClearAndPrepareForMQTTTesting("lifecycleDevice", "");
+	SELFTEST_ASSERT(MQTT_RegisterCallback("lifecycleDevice/", "lifecycleDevice/custom/route", 99, Test_MQTT_LifecycleCallback) == 0);
+	lifecycleCallbackCount = 0;
+	SIM_SendFakeMQTT("lifecycleDevice/custom/route", "1");
+	SELFTEST_ASSERT(lifecycleCallbackCount == 1);
+
+	SELFTEST_ASSERT(MQTT_RemoveCallback(99) == 1);
+	SIM_SendFakeMQTT("lifecycleDevice/custom/route", "1");
+	SELFTEST_ASSERT(lifecycleCallbackCount == 1);
+
+	MQTT_InitCallbacks();
+	SIM_SendFakeMQTT("lifecycleDevice/custom/route", "1");
+	SELFTEST_ASSERT(lifecycleCallbackCount == 1);
+	SELFTEST_ASSERT(MQTT_RegisterCallback("lifecycleDevice/", "lifecycleDevice/custom/route", 99, Test_MQTT_LifecycleCallback) == 0);
+	SIM_SendFakeMQTT("lifecycleDevice/custom/route", "1");
+	SELFTEST_ASSERT(lifecycleCallbackCount == 2);
+}
+#if ENABLE_MQTT
+static int mqttTopicSpyCalls;
+
+static int Test_MQTT_TopicSpy(obk_mqtt_request_t* request) {
+	(void)request;
+	mqttTopicSpyCalls++;
+	return 1;
+}
+
+static void Test_MQTT_ChannelTopicOwnership(void) {
+	static const struct {
+		const char *topic;
+		const char *payload;
+	} unowned[] = {
+		{"Big_Lamp1/led_temperature/set", "270"},
+		{"Big_Lamp1/led_dimmer/set", "50"},
+		{"Big_Lamp1/notANumber/set", "1"},
+		{"Big_Lamp1/1extra/set", "1"},
+		{"Big_Lamp1//set", "1"},
+		{"Big_Lamp1/+1/set", "1"},
+		{"Big_Lamp1/-0/set", "1"},
+		{"Big_Lamp1/ 1/set", "1"},
+		{"Big_Lamp1/1 /set", "1"},
+		{"Big_Lamp1/1.5/set", "1"},
+		{"Big_Lamp1/1/", "1"},
+		{"Big_Lamp1/1/notset", "1"},
+		{"Big_Lamp1/1/set/extra", "1"},
+		{"Big_Lamp1/1//set", "1"},
+		{"Big_Lamp1/999/set", "1"},
+		{"Big_Lamp1/2147483648/set", "1"},
+		{"Big_Lamp1/9999999999999999999999999999999999999999/set", "1"},
+		{"room/lights/notANumber/set", "1"},
+		{"room/lights/1extra/set", "1"},
+		{"Big_Lamp1/notANumber/get", ""},
+		{"Big_Lamp1/1extra/get", ""},
+		{"Big_Lamp1/1extra/get", "123"},
+		{"Big_Lamp1/custom/get", "123"},
+		{"Big_Lamp1//get", ""},
+		{"Big_Lamp1/+1/get", ""},
+		{"Big_Lamp1/-0/get", ""},
+		{"Big_Lamp1/ 1/get", ""},
+		{"Big_Lamp1/1/get/extra", ""},
+		{"Big_Lamp1/2147483648/get", ""},
+		{"Big_Lamp1/9999999999999999999999999999999999999999/get", ""},
+		{"Big_Lamp1/led_dimmerExtra/get", ""},
+		{"Big_Lamp1/led_dimmerExtra/get", "123"},
+		{"Big_Lamp1/led_temperatureXYZ/get", ""},
+		{"Big_Lamp1/led_temperatureXYZ/get", "123"},
+		{"Big_Lamp1/infrared/send", "123"},
+		{"otherClient/1/set", "1"},
+		{"Big_Lamp1/1", "1"},
+	};
+	static const struct {
+		const char *operation;
+		const char *payload;
+	} outOfRange[] = {{"set", "1"}, {"get", ""}, {"get", "123"}};
+
+	SIM_ClearAndPrepareForMQTTTesting("Big_Lamp1", "room/lights");
+	SIM_SendFakeMQTT("Big_Lamp1/0/set", "17");
+	SIM_SendFakeMQTT("room/lights/01/set", "29");
+	SELFTEST_ASSERT_CHANNEL(0, 17);
+	SELFTEST_ASSERT_CHANNEL(1, 29);
+
+	const int edgeChannels[] = {32, 33, CHANNEL_MAX - 1};
+	for (size_t i = 0; i < sizeof(edgeChannels) / sizeof(edgeChannels[0]); i++) {
+		char setTopic[64];
+		char getTopic[64];
+		char value[16];
+		snprintf(setTopic, sizeof(setTopic), "Big_Lamp1/%d/set", edgeChannels[i]);
+		snprintf(getTopic, sizeof(getTopic), "Big_Lamp1/%d/get", edgeChannels[i]);
+		snprintf(value, sizeof(value), "%d", edgeChannels[i] + 100);
+		SIM_ClearMQTTHistory();
+		SIM_SendFakeMQTT(setTopic, value);
+		SELFTEST_ASSERT_CHANNEL(edgeChannels[i], edgeChannels[i] + 100);
+		SIM_ClearMQTTHistory();
+		SIM_SendFakeMQTT(getTopic, "");
+		SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR(getTopic, value, false);
+	}
+
+	// Temporarily replace the last built-in callback (HA status). Restoring the
+	// table via MQTT_init avoids leaving a hole from removing a new callback.
+	int result = MQTT_RegisterCallback("", "homeassistant/+", 8, Test_MQTT_TopicSpy);
+	SELFTEST_ASSERT(result == 0);
+
+	for (size_t i = 0; i < sizeof(unowned) / sizeof(unowned[0]); i++) {
+		SIM_ClearMQTTHistory();
+		mqttTopicSpyCalls = 0;
+		// This helper enters dispatch directly, even for topics the broker
+		// would filter out, such as those without a suffix.
+		SIM_SendFakeMQTT(unowned[i].topic, unowned[i].payload);
+		SELFTEST_ASSERT_CHANNEL(0, 17);
+		SELFTEST_ASSERT_CHANNEL(1, 29);
+		SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+		SELFTEST_ASSERT(!SIM_GetMQTTHistoryString("Big_Lamp1/0/get", false));
+		SELFTEST_ASSERT(!SIM_GetMQTTHistoryString("Big_Lamp1/1/get", false));
+		SELFTEST_ASSERT(!SIM_GetMQTTHistoryString("Big_Lamp1/led_", true));
+	}
+
+	for (size_t i = 0; i < sizeof(outOfRange) / sizeof(outOfRange[0]); i++) {
+		char topic[64];
+		snprintf(topic, sizeof(topic), "Big_Lamp1/%d/%s", CHANNEL_MAX, outOfRange[i].operation);
+		mqttTopicSpyCalls = 0;
+		SIM_SendFakeMQTT(topic, outOfRange[i].payload);
+		SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+	}
+
+	mqttTopicSpyCalls = 0;
+	SIM_ClearMQTTHistory();
+	SIM_SendFakeMQTT("Big_Lamp1/01/get", "123");
+	SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+	SELFTEST_ASSERT(!SIM_GetMQTTHistoryString("Big_Lamp1/1/get", false));
+	SIM_SendFakeMQTT("Big_Lamp1/01/get", "");
+	SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("Big_Lamp1/1/get", "29", false);
+
+	SIM_SendFakeMQTT("room/lights/1/set", "toggle");
+	SELFTEST_ASSERT_CHANNEL(1, 0);
+	SIM_SendFakeMQTT("cmnd/room/lights/setChannel", "1 42");
+	SELFTEST_ASSERT_CHANNEL(1, 42);
+	SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+
+#if ENABLE_LED_BASIC
+	// Let the existing LED publication deduplication window expire.
+	Sim_RunFrames(20, false);
+	SIM_ClearMQTTHistory();
+	mqttTopicSpyCalls = 0;
+	SIM_SendFakeMQTT("Big_Lamp1/LeD_DiMmEr/get", "123");
+	SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+	SELFTEST_ASSERT(!SIM_GetMQTTHistoryString("Big_Lamp1/led_dimmer/get", false));
+	SIM_SendFakeMQTT("Big_Lamp1/LeD_DiMmEr/get", "");
+	SELFTEST_ASSERT(mqttTopicSpyCalls == 1);
+	SELFTEST_ASSERT(SIM_GetMQTTHistoryString("Big_Lamp1/led_dimmer/get", false));
+#endif
+
+	MQTT_init();
+}
+#endif
+
 void Test_MQTT_Channels() {
 	SIM_ClearOBK(0);
 	SIM_ClearAndPrepareForMQTTTesting("myTestDevice", "bekens");
@@ -282,6 +447,15 @@ void Test_MQTT_LED_RGB() {
 	// if assert has passed, we can clear SIM MQTT history, it's no longer needed
 	SIM_ClearMQTTHistory();
 
+	Sim_RunFrames(20, false);
+	SIM_ClearMQTTHistory();
+	SIM_SendFakeMQTT("fakeRGBbulb/led_basecolor_rgb/get", "");
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("fakeRGBbulb/led_basecolor_rgb/get", "00FF00", false);
+	SIM_ClearMQTTHistory();
+	SIM_SendFakeMQTT("fakeRGBbulb/led_finalcolor_rgb/get", "");
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("fakeRGBbulb/led_finalcolor_rgb/get", "00FF00", false);
+	SIM_ClearMQTTHistory();
+
 	// Assert raw channels for RGB
 	SELFTEST_ASSERT_CHANNEL(1, 0);
 	SELFTEST_ASSERT_CHANNEL(2, 100);
@@ -515,6 +689,61 @@ void Test_MQTT_Misc() {
 	SIM_ClearOBK(0);
 	SIM_ClearAndPrepareForMQTTTesting("miscDevice", "bekens");
 
+	CMD_ExecuteCommand("publish homeassistant/test/laaa payload 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/test/laaa", "payload", false);
+	SIM_ClearMQTTHistory();
+	// var in topic
+	CMD_ExecuteCommand("publish homeassistant/$mqtt_client/laaa payload 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/miscDevice/laaa", "payload", false);
+	SIM_ClearMQTTHistory();
+	// var in payload
+	CMD_ExecuteCommand("publish homeassistant/hey/laaa $mqtt_client 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/hey/laaa", "miscDevice", false);
+	// var in payload
+	CMD_ExecuteCommand("publish homeassistant/hey/laaa my_name_is_$mqtt_client 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/hey/laaa", "my_name_is_miscDevice", false);
+	SIM_ClearMQTTHistory();
+
+
+	CMD_ExecuteCommand("publish homeassistant/hey/laaa my_name_is_$mqtt_client 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/hey/laaa", "my_name_is_miscDevice", false);
+	SIM_ClearMQTTHistory();
+
+	CMD_ExecuteCommand("publish homeassistant/cover/$mqtt_client/config {\"name\":\"$mqtt_client\"} 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/cover/miscDevice/config", "{\"name\":\"miscDevice\"}", false);
+	SIM_ClearMQTTHistory();
+
+
+	CMD_ExecuteCommand("publish homeassistant/cover/$mqtt_client/config {\"name\":\"$mqtt_client\",\"uniq_id\":\"$mqtt_client\",\"~\":\"$mqtt_client\",\"dev_cla\":\"shutter\",\"cmd_t\":\"~/backlog\",\"stat_t\":\"~/shutterState/get\",\"pl_open\":\"OPEN\",\"pl_cls\":\"CLOSE\",\"pl_stop\":\"STOP\",\"stat_o\":\"open\",\"stat_c\":\"closed\"} 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/cover/miscDevice/config", "{\"name\":\"miscDevice\",\"uniq_id\":\"miscDevice\",\"~\":\"miscDevice\",\"dev_cla\":\"shutter\",\"cmd_t\":\"~/backlog\",\"stat_t\":\"~/shutterState/get\",\"pl_open\":\"OPEN\",\"pl_cls\":\"CLOSE\",\"pl_stop\":\"STOP\",\"stat_o\":\"open\",\"stat_c\":\"closed\"}", false);
+	SIM_ClearMQTTHistory();
+
+
+	CMD_ExecuteCommand("lfs_format", 0);
+	// send file content as POST to REST interface
+	Test_FakeHTTPClientPacket_POST("api/lfs/unitTestFile.txt", "filetext");
+	// get this file 
+	CMD_ExecuteCommand("publishFile homeassistant/cover/$mqtt_client/config unitTestFile.txt 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/cover/miscDevice/config", "filetext", false);
+	SIM_ClearMQTTHistory();
+
+	CMD_ExecuteCommand("lfs_format", 0);
+	// send file content as POST to REST interface
+	Test_FakeHTTPClientPacket_POST("api/lfs/unitTestFile.txt", "My name is $mqtt_client");
+	// get this file 
+	CMD_ExecuteCommand("publishFile homeassistant/cover/$mqtt_client/config unitTestFile.txt 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/cover/miscDevice/config", "My name is miscDevice", false);
+	SIM_ClearMQTTHistory();
+
+	CMD_ExecuteCommand("lfs_format", 0);
+	CMD_ExecuteCommand("SetChannel 5 123", 0);
+	// send file content as POST to REST interface
+	Test_FakeHTTPClientPacket_POST("api/lfs/unitTestFile.txt", "My name is $mqtt_client $CH5");
+	// get this file 
+	CMD_ExecuteCommand("publishFile homeassistant/cover/$mqtt_client/config unitTestFile.txt 1", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("homeassistant/cover/miscDevice/config", "My name is miscDevice 123", false);
+	SIM_ClearMQTTHistory();
+
 	CMD_ExecuteCommand("addEventHandler OnChannelChange 5 publish myMagicResult $CH5", 0);
 	// set channel 5 to 50 and see what we get
 	SIM_SendFakeMQTTAndRunSimFrame_CMND("setChannel", "5 50");
@@ -560,7 +789,31 @@ void Test_MQTT_Misc() {
 	//CMD_ExecuteCommand("publish myMagicResult \"{\\\"state\\\": \\\"$CH1\\\"}\"", 0);
 	//SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("miscDevice/myMagicResult/get", "{\"state\": \"100\"}", false);
 	//SIM_ClearMQTTHistory();
-	
+
+
+	CMD_ExecuteCommand("setChannel 4 456", 0);
+	CMD_ExecuteCommand("publishChannel 4", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("miscDevice/4/get", "456", false);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_FLOAT("miscDevice/4/get", 456, false);
+	SIM_ClearMQTTHistory();
+
+	CMD_ExecuteCommand("setChannelType 4 Current_div10", 0);
+	CFG_SetFlag(OBK_FLAG_PUBLISH_MULTIPLIED_VALUES, 1);
+	CMD_ExecuteCommand("publishChannel 4", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_FLOAT("miscDevice/4/get", 45.6f, false);
+	SIM_ClearMQTTHistory();
+	CFG_SetFlag(OBK_FLAG_PUBLISH_MULTIPLIED_VALUES, 0);
+	CMD_ExecuteCommand("publishChannel 4", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_FLOAT("miscDevice/4/get", 456.0f, false);
+	SIM_ClearMQTTHistory();
+	CFG_SetFlag(OBK_FLAG_PUBLISH_MULTIPLIED_VALUES, 1);
+	CMD_ExecuteCommand("publishChannel 4", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_FLOAT("miscDevice/4/get", 45.60f, false);
+	SIM_ClearMQTTHistory();
+	CMD_ExecuteCommand("setChannelType 4 Current_div100", 0);
+	CMD_ExecuteCommand("publishChannel 4", 0);
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_FLOAT("miscDevice/4/get", 4.560f, false);
+
 }
 void Test_MQTT_Topic_With_Slashes() {
 	SIM_ClearOBK(0);
@@ -568,6 +821,13 @@ void Test_MQTT_Topic_With_Slashes() {
 
 	PIN_SetPinRoleForPinIndex(24, IOR_Relay);
 	PIN_SetPinChannelForPinIndex(24, 1);
+
+	SIM_SendFakeMQTT("obk/kitchen/mySwitch1/0/set", "23");
+	SELFTEST_ASSERT_CHANNEL(0, 23);
+	SIM_ClearMQTTHistory();
+	SIM_SendFakeMQTT("obk/kitchen/mySwitch1/0/get", "");
+	SELFTEST_ASSERT_HAD_MQTT_PUBLISH_STR("obk/kitchen/mySwitch1/0/get", "23", false);
+	SIM_ClearMQTTHistory();
 
 	// This should trigger MQTT publish
 	CMD_ExecuteCommand("setChannel 1 1", 0);
@@ -752,6 +1012,9 @@ void Test_MQTT_Average() {
 void Test_MQTT(){
 	Test_MQTT_Misc();
 	Test_MQTT_Get_And_Reply();
+#if ENABLE_MQTT
+	Test_MQTT_ChannelTopicOwnership();
+#endif
 	Test_MQTT_Channels();
 #if ENABLE_LED_BASIC
 	Test_MQTT_LED_CW();

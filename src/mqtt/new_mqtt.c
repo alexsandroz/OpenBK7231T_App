@@ -12,11 +12,16 @@
 #include "../cmnds/cmd_public.h"
 #include "../hal/hal_wifi.h"
 #include "../driver/drv_public.h"
-#include "../driver/drv_ntp.h"
+//#include "../driver/drv_ntp.h"
+#include "../driver/drv_deviceclock.h"
 #include "../driver/drv_tuyaMCU.h"
 #include "../hal/hal_ota.h"
+#include <math.h>
 #ifndef WINDOWS
 #include <lwip/dns.h>
+#endif
+#if PLATFORM_ESPIDF
+#include <lwip/tcpip.h>
 #endif
 
 #define BUILD_AND_VERSION_FOR_MQTT "Open" PLATFORM_MCU_NAME " " USER_SW_VER " " __DATE__ " " __TIME__ 
@@ -59,7 +64,7 @@ struct altcp_tls_config {
 #endif
 #endif
 
-#ifdef PLATFORM_BEKEN
+#if defined(PLATFORM_BEKEN) || defined(PLATFORM_ARMINO)
 #include <tcpip.h>
 // from hal_main_bk7231.c
 // triggers a one-shot timer to cause read.
@@ -101,20 +106,37 @@ int mqtt_rx_buffer_tail;
 int mqtt_rx_buffer_count;
 unsigned char temp_topic[128];
 unsigned char temp_data[2048];
+static bool mqtt_partial = false;
+static int mqtt_len_pos = 0;
+static int mqtt_partial_bytes = 0;
+static int mqtt_partial_start_head;
 
-int addLenData(int len, const unsigned char *data){
-	mqtt_rx_buffer[mqtt_rx_buffer_head] = (len >> 8) & 0xff;
-	mqtt_rx_buffer_head = (mqtt_rx_buffer_head + 1) % MQTT_RX_BUFFER_MAX;
-	mqtt_rx_buffer_count++;
-	mqtt_rx_buffer[mqtt_rx_buffer_head] = (len) & 0xff;
-	mqtt_rx_buffer_head = (mqtt_rx_buffer_head + 1) % MQTT_RX_BUFFER_MAX;
-	mqtt_rx_buffer_count++;
-	for (int i = 0; i < len; i++){
+int addLenData(int len, const unsigned char* data, bool add_len)
+{
+	int required = len + (add_len ? 2 : 0);
+
+	if(required > (MQTT_RX_BUFFER_MAX - 1) - mqtt_rx_buffer_count)
+		return -1;
+
+	if(add_len)
+	{
+		mqtt_rx_buffer[mqtt_rx_buffer_head] = (len >> 8) & 0xff;
+		mqtt_rx_buffer_head = (mqtt_rx_buffer_head + 1) % MQTT_RX_BUFFER_MAX;
+		mqtt_rx_buffer_count++;
+
+		mqtt_rx_buffer[mqtt_rx_buffer_head] = len & 0xff;
+		mqtt_rx_buffer_head = (mqtt_rx_buffer_head + 1) % MQTT_RX_BUFFER_MAX;
+		mqtt_rx_buffer_count++;
+	}
+
+	for(int i = 0; i < len; i++)
+	{
 		mqtt_rx_buffer[mqtt_rx_buffer_head] = data[i];
 		mqtt_rx_buffer_head = (mqtt_rx_buffer_head + 1) % MQTT_RX_BUFFER_MAX;
 		mqtt_rx_buffer_count++;
 	}
-	return len + 2;
+
+	return required;
 }
 
 int getLenData(int *len, unsigned char *data, int maxlen){
@@ -149,6 +171,9 @@ int getLenData(int *len, unsigned char *data, int maxlen){
 }
 
 static SemaphoreHandle_t g_mutex = 0;
+#if PLATFORM_ESPIDF
+static SemaphoreHandle_t g_rx_mutex = 0;
+#endif
 
 static bool MQTT_Mutex_Take(int del) {
 	int taken;
@@ -169,35 +194,97 @@ static void MQTT_Mutex_Free()
 	xSemaphoreGive(g_mutex);
 }
 
+static bool MQTT_RX_Mutex_Take(int del)
+{
+#if PLATFORM_ESPIDF
+	if (g_rx_mutex == 0) {
+		return false;
+	}
+	return xSemaphoreTake(g_rx_mutex, del) == pdTRUE;
+#else
+	return MQTT_Mutex_Take(del);
+#endif
+}
+
+static void MQTT_RX_Mutex_Free()
+{
+#if PLATFORM_ESPIDF
+	xSemaphoreGive(g_rx_mutex);
+#else
+	MQTT_Mutex_Free();
+#endif
+}
+
 // this is called from tcp_thread context to queue received mqtt,
 // and then we'll retrieve them from our own thread for processing.
 //
 // NOTE: this function is now public, but only because my unit tests
 // system can use it to spoof MQTT packets to check if MQTT commands
 // are working...
-int MQTT_Post_Received(const char *topic, int topiclen, const unsigned char *data, int datalen){
-	MQTT_Mutex_Take(100);
-	if ((MQTT_RX_BUFFER_MAX - 1 - mqtt_rx_buffer_count) < topiclen + datalen + 2 + 2){
-		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "MQTT_rx buffer overflow for topic %s", topic);
-	} else {
-		addLenData(topiclen, (unsigned char *)topic);
-		addLenData(datalen, data);
+int MQTT_Post_Received(const char *topic, int topiclen, const unsigned char *data, int datalen, bool complete)
+{
+	// The TCP/IP callback only shares this ring buffer with our command task.
+	if(!MQTT_RX_Mutex_Take(100))
+	{
+		return 0;
 	}
-	MQTT_Mutex_Free();
 
+	if(!mqtt_partial)
+	{
+		mqtt_partial_bytes = 0;
+		mqtt_partial_start_head = mqtt_rx_buffer_head;
 
-#ifdef PLATFORM_BEKEN
-	MQTT_TriggerRead();
+		int written = addLenData(topiclen, (unsigned char*)topic, true);
+		if(written == -1) goto fail;
+		mqtt_partial_bytes += written;
+
+		mqtt_len_pos = mqtt_rx_buffer_head;
+
+		written = addLenData(datalen, data, true);
+		if(written == -1) goto fail;
+		mqtt_partial_bytes += written;
+	}
+	else
+	{
+		int written = addLenData(datalen, data, false);
+		if(written == -1)
+			goto fail;
+		mqtt_partial_bytes += written;
+
+		int total = ((int)mqtt_rx_buffer[mqtt_len_pos] << 8) | mqtt_rx_buffer[(mqtt_len_pos + 1) % MQTT_RX_BUFFER_MAX];
+		total += datalen;
+		mqtt_rx_buffer[mqtt_len_pos] = (total >> 8) & 0xff;
+
+		mqtt_rx_buffer[(mqtt_len_pos + 1) % MQTT_RX_BUFFER_MAX] = total & 0xff;
+	}
+
+	mqtt_partial = !complete;
+
+	MQTT_RX_Mutex_Free();
+
+#if defined(PLATFORM_BEKEN) || defined(PLATFORM_ARMINO)
+	if(complete) MQTT_TriggerRead();
 #endif
 	return 1;
+fail:
+	if(mqtt_partial_bytes > 0)
+	{
+		mqtt_rx_buffer_head = mqtt_partial_start_head;
+		mqtt_rx_buffer_count -= mqtt_partial_bytes;
+	}
+	mqtt_partial = false;
+	MQTT_RX_Mutex_Free();
+	return 0;
 }
 int MQTT_Post_Received_Str(const char *topic, const char *data) {
-	return MQTT_Post_Received(topic, strlen(topic), (const unsigned char*)data, strlen(data));
+	return MQTT_Post_Received(topic, strlen(topic), (const unsigned char*)data, strlen(data), true);
 }
 int get_received(char **topic, int *topiclen, unsigned char **data, int *datalen){
 	int res = 0;
-	MQTT_Mutex_Take(100);
-	if (mqtt_rx_buffer_tail != mqtt_rx_buffer_head){
+	if (!MQTT_RX_Mutex_Take(100)) {
+		return 0;
+	}
+	if (!mqtt_partial && mqtt_rx_buffer_tail != mqtt_rx_buffer_head){
 		getLenData(topiclen, temp_topic, sizeof(temp_topic)-1);
 		temp_topic[*topiclen] = 0;
 		getLenData(datalen, temp_data, sizeof(temp_data)-1);
@@ -206,7 +293,7 @@ int get_received(char **topic, int *topiclen, unsigned char **data, int *datalen
 		*data = temp_data;
 		res = 1;
 	}
-	MQTT_Mutex_Free();
+	MQTT_RX_Mutex_Free();
 	return res;
 }
 //
@@ -407,6 +494,7 @@ void MQTT_ClearCallbacks() {
 			callbacks[i] = 0;
 		}
 	}
+	numCallbacks = 0;
 }
 // this can REPLACE callbacks, since we MAY wish to change the root topic....
 // in which case we would re-resigster all callbacks?
@@ -490,6 +578,7 @@ int MQTT_RegisterCallback(const char* basetopic, const char* subscriptiontopic, 
 	}
 
 	callbacks[index]->callback = callback;
+	callbacks[index]->ID = ID;
 	if (index == numCallbacks) {
 		numCallbacks++;
 	}
@@ -569,108 +658,81 @@ const char* MQTT_RemoveClientFromTopic(const char* topic, const char *prefix) {
 	}
 	return p2;
 }
-bool stribegins(const char *str, const char *needle) {
-	int l = strlen(needle);
-	return !wal_strnicmp(str, needle, l);
+static int MQTT_ParseChannelTopic(const char *p, const char *suffix) {
+	int channel = 0;
+
+	if (p == NULL || *p < '0' || *p > '9') {
+		return -1;
+	}
+	do {
+		int digit = *p - '0';
+		if (digit >= CHANNEL_MAX || channel > (CHANNEL_MAX - 1 - digit) / 10) {
+			return -1;
+		}
+		channel = channel * 10 + digit;
+		p++;
+	} while (*p >= '0' && *p <= '9');
+
+	return strcmp(p, suffix) == 0 ? channel : -1;
 }
+
 // this accepts obkXXXXXX/<chan>/get to request channel publish
 int channelGet(obk_mqtt_request_t* request) {
-	//int len = request->receivedLen;
-	int channel = 0;
-	const char* p;
+	const char *p = MQTT_RemoveClientFromTopic(request->topic, 0);
+	int channel = MQTT_ParseChannelTopic(p, "/get");
 
-	// we only support here publishes with emtpy value, otherwise we would get into
-	// a loop where we receive a get, and then send get reply with val, and receive our own get
+	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "channelGet topic %s with arg %s", request->topic, request->received);
+
+	// A reply can come back on the same topic. Preserve callback pass-through.
 	if (request->receivedLen) {
-		return 1;
-	}
-
-	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "channelGet topic %i with arg %s", request->topic, request->received);
-
-	p = MQTT_RemoveClientFromTopic(request->topic,0);
-
-	if (p == NULL) {
 		return 0;
 	}
+	if (channel >= 0) {
+		MQTT_ChannelPublish(channel, 0);
+		return 1;
+	}
 
-	addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "channelGet part topic %s", p);
 #if ENABLE_LED_BASIC
-	if (stribegins(p, "led_enableAll")) {
-		LED_SendEnableAllState();
-		return 1;
-	}
-	if (stribegins(p, "led_dimmer")) {
-		LED_SendDimmerChange();
-		return 1;
-	}
-	if (stribegins(p, "led_temperature")) {
-		sendTemperatureChange();
-		return 1;
-	}
-	if (stribegins(p, "led_finalcolor_rgb")) {
-		sendFinalColor();
-		return 1;
-	}
-	if (stribegins(p, "led_basecolor_rgb")) {
-		sendColorChange();
-		return 1;
+	static const struct {
+		const char *name;
+		OBK_Publish_Result (*publish)(void);
+	} ledGetters[] = {
+		{"led_enableAll", LED_SendEnableAllState},
+		{"led_dimmer", LED_SendDimmerChange},
+		{"led_temperature", sendTemperatureChange},
+		{"led_finalcolor_rgb", sendFinalColor},
+		{"led_basecolor_rgb", sendColorChange},
+	};
+
+	const char *suffix = p ? strchr(p, '/') : NULL;
+	if (suffix != NULL && strcmp(suffix, "/get") == 0) {
+		size_t len = suffix - p;
+		for (size_t i = 0; i < sizeof(ledGetters) / sizeof(ledGetters[0]); i++) {
+			if (len == strlen(ledGetters[i].name) && !wal_strnicmp(p, ledGetters[i].name, len)) {
+				ledGetters[i].publish();
+				return 1;
+			}
+		}
 	}
 #endif
 
-	// atoi won't parse any non-decimal chars, so it should skip over the rest of the topic.
-	channel = atoi(p);
-
-	//addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "channelGet channel %i", channel);
-
-	// if channel out of range, stop here.
-	if ((channel < 0) || (channel > 32)) {
-		return 0;
-	}
-
-	MQTT_ChannelPublish(channel, 0);
-
-	// return 1 to stop processing callbacks here.
-	// return 0 to allow later callbacks to process this topic.
-	return 1;
+	return 0;
 }
+
 // this accepts obkXXXXXX/<chan>/set to receive data to set channels
 int channelSet(obk_mqtt_request_t* request) {
-	//int len = request->receivedLen;
-	int channel = 0;
+	int channel;
 	int iValue = 0;
-	const char* p;
 	const char *argument;
 
-	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "channelSet topic %i with arg %s", request->topic, request->received);
+	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "channelSet topic %s with arg %s", request->topic, request->received);
 
-	p = MQTT_RemoveClientFromTopic(request->topic,0);
-
-	if (p == NULL) {
+	channel = MQTT_ParseChannelTopic(MQTT_RemoveClientFromTopic(request->topic, 0), "/set");
+	if (channel < 0) {
 		return 0;
 	}
 
-	//addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "channelSet part topic %s", p);
-
-	// atoi won't parse any non-decimal chars, so it should skip over the rest of the topic.
-	channel = atoi(p);
-
-	//addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "channelSet channel %i", channel);
-
-	// if channel out of range, stop here.
-	if ((channel < 0) || (channel > CHANNEL_MAX)) {
-		return 0;
-	}
-
-	// make sure the topic ends with '/set'.
-	p = strchr(p, '/');
-
-	// if not /set, then stop here
-	if (strcmp(p, "/set")) {
-		//addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "channelSet NOT 'set'");
-		return 0;
-	}
-
-	addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT client in mqtt_incoming_data_cb data is %.*s for ch %i\n", MQTT_MAX_DATA_LOG_LENGTH, request->received, channel);
+	addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT client in mqtt_incoming_data_cb data is %.*s for ch %i", MQTT_MAX_DATA_LOG_LENGTH, request->received, channel);
 
 	argument = ((const char*)request->received);
 
@@ -760,7 +822,7 @@ void MQTT_ProcessCommandReplyJSON(const char *cmd, const char *args, int flags) 
 int onHassStatus(obk_mqtt_request_t* request) {
 	if (!strcmp(request->topic, "homeassistant/status")) {
 		const char *args = (const char *)request->received;
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "HA status - %s\n", args);
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "HA status - %s", args);
 		if (!strcmp(args, "online")) {
 			MQTT_PublishWholeDeviceState_Internal(true);
 		}
@@ -846,7 +908,7 @@ static void mqtt_pub_request_cb(void* arg, err_t result)
 {
 	if (result != ERR_OK)
 	{
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publish result: %d(%s)\n", result, get_error_name(result));
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publish result: %d(%s)", result, get_error_name(result));
 		mqtt_publish_errors++;
 	}
 }
@@ -877,7 +939,7 @@ static OBK_Publish_Result MQTT_PublishTopicToClient(mqtt_client_t* client, const
 	else {
 		if (MQTT_Mutex_Take(500) == 0)
 		{
-			addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "MQTT_PublishTopicToClient: mutex failed for %s=%s\r\n", sChannel, sVal);
+			addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "MQTT_PublishTopicToClient: mutex failed for %s=%s", sChannel, sVal);
 			return OBK_PUBLISH_MUTEX_FAIL;
 		}
 	}
@@ -927,10 +989,10 @@ static OBK_Publish_Result MQTT_PublishTopicToClient(mqtt_client_t* client, const
 		}
 		if (sVal_len < 128)
 		{
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publishing val %s to %s retain=%i\n", sVal, pub_topic, retain);
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publishing val %s to %s retain=%i", sVal, pub_topic, retain);
 		}
 		else {
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publishing val (%d bytes) to %s retain=%i\n", sVal_len, pub_topic, retain);
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publishing val (%d bytes) to %s retain=%i", sVal_len, pub_topic, retain);
 		}
 
 
@@ -943,14 +1005,14 @@ static OBK_Publish_Result MQTT_PublishTopicToClient(mqtt_client_t* client, const
 		{
 			if (err == ERR_CONN)
 			{
-				addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: ERR_CONN aka %d\n", err);
+				addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: ERR_CONN aka %d", err);
 			}
 			else if (err == ERR_MEM) {
-				addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: ERR_MEM aka %d\n", err);
+				addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: ERR_MEM aka %d", err);
 				g_memoryErrorsThisSession++;
 			}
 			else {
-				addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: %d\n", err);
+				addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: %d", err);
 			}
 			mqtt_publish_errors++;
 			MQTT_Mutex_Free();
@@ -1026,7 +1088,7 @@ static void mqtt_incoming_data_cb(void* arg, const u8_t* data, u16_t len, u8_t f
 			char* cbtopic = callbacks[i]->topic;
 			if (!strncmp(g_mqtt_request.topic, cbtopic, strlen(cbtopic)))
 			{
-				MQTT_Post_Received(g_mqtt_request.topic, strlen(g_mqtt_request.topic), data, len);
+				MQTT_Post_Received(g_mqtt_request.topic, strlen(g_mqtt_request.topic), data, len, flags & MQTT_DATA_FLAG_LAST);
 				// if ANYONE is interested, store it.
 				break;
 				// note - callback must return 1 to say it ate the mqtt, else further processing can be performed.
@@ -1059,6 +1121,9 @@ int MQTT_process_received(){
 			g_mqtt_request_cb.receivedLen = datalen;
 			for (int i = 0; i < numCallbacks; i++)
 			{
+				if (callbacks[i] == NULL) {
+					continue;
+				}
 				char* cbtopic = callbacks[i]->topic;
 				if (!strncmp(topic, cbtopic, strlen(cbtopic)))
 				{
@@ -1091,22 +1156,25 @@ static void mqtt_incoming_publish_cb(void* arg, const char* topic, u32_t tot_len
 	g_mqtt_request.topic[0] = '\0';
 	for (i = 0; i < numCallbacks; i++)
 	{
+		if (callbacks[i] == NULL) {
+			continue;
+		}
 		char* cbtopic = callbacks[i]->topic;
-		if (strncmp(topic, cbtopic, strlen(cbtopic)))
+		if (!strncmp(topic, cbtopic, strlen(cbtopic)))
 		{
 			strncpy(g_mqtt_request.topic, topic, sizeof(g_mqtt_request.topic) - 1);
 			g_mqtt_request.topic[sizeof(g_mqtt_request.topic) - 1] = 0;
 			break;
 		}
 	}
-	addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT client in mqtt_incoming_publish_cb topic %s\n", topic);
+	addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT client in mqtt_incoming_publish_cb topic %s", topic);
 }
 
 static void mqtt_request_cb(void* arg, err_t err)
 {
 	const struct mqtt_connect_client_info_t* client_info = (const struct mqtt_connect_client_info_t*)arg;
 	if (err != 0) {
-		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "MQTT client \"%s\" request cb: err %d\n", client_info->client_id, (int)err);
+		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "MQTT client \"%s\" request cb: err %d", client_info->client_id, (int)err);
 	}
 }
 
@@ -1121,19 +1189,19 @@ static void mqtt_connection_cb(mqtt_client_t* client, void* arg, mqtt_connection
 	const struct mqtt_connect_client_info_t* client_info = (const struct mqtt_connect_client_info_t*)arg;
 	LWIP_UNUSED_ARG(client);
 
-	//   addLogAdv(LOG_INFO,LOG_FEATURE_MQTT,"MQTT client < removed name > connection cb: status %d\n",  (int)status);
-	 //  addLogAdv(LOG_INFO,LOG_FEATURE_MQTT,"MQTT client \"%s\" connection cb: status %d\n", client_info->client_id, (int)status);
+	//   addLogAdv(LOG_INFO,LOG_FEATURE_MQTT,"MQTT client < removed name > connection cb: status %d",  (int)status);
+	 //  addLogAdv(LOG_INFO,LOG_FEATURE_MQTT,"MQTT client \"%s\" connection cb: status %d", client_info->client_id, (int)status);
 
 	if (status == MQTT_CONNECT_ACCEPTED)
 	{
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_connection_cb: Successfully connected\n");
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_connection_cb: Successfully connected");
 
 #if LWIP_ALTCP_TLS_MBEDTLS
 		if (CFG_GetMQTTUseTls() && client && client->conn && client->conn->state) {
 			altcp_mbedtls_state_t* state = client->conn->state;
 			mbedtls_ssl_context* ssl = &state->ssl_context;
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT TLS VERSION: %s\n", mbedtls_ssl_get_version(ssl));
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT TLS CIPHER : %s\n", mbedtls_ssl_get_ciphersuite(ssl));
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT TLS VERSION: %s", mbedtls_ssl_get_version(ssl));
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT TLS CIPHER: %s", mbedtls_ssl_get_ciphersuite(ssl));
 		}
 #endif
 
@@ -1155,10 +1223,10 @@ static void mqtt_connection_cb(mqtt_client_t* client, void* arg, mqtt_connection
 						mqtt_request_cb, LWIP_CONST_CAST(void*, client_info),
 						1);
 					if (err != ERR_OK) {
-						addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_subscribe to %s return: %d\n", callbacks[i]->subscriptionTopic, err);
+						addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_subscribe to %s return: %d", callbacks[i]->subscriptionTopic, err);
 					}
 					else {
-						addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_subscribed to %s\n", callbacks[i]->subscriptionTopic);
+						addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_subscribed to %s", callbacks[i]->subscriptionTopic);
 					}
 				}
 			}
@@ -1171,7 +1239,7 @@ static void mqtt_connection_cb(mqtt_client_t* client, void* arg, mqtt_connection
 		err = mqtt_publish(client, tmp, "online", strlen("online"), 2, true, mqtt_pub_request_cb, 0);
 		//UNLOCK_TCPIP_CORE();
 		if (err != ERR_OK) {
-			addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: %d\n", err);
+			addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Publish err: %d", err);
 			if (err == ERR_CONN) {
 				// g_my_reconnect_mqtt_after_time = 5;
 			}
@@ -1189,7 +1257,21 @@ static void mqtt_connection_cb(mqtt_client_t* client, void* arg, mqtt_connection
 		//        1);
 	}
 	else {
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_connection_cb: Disconnected, reason: %d(%s)\n", status, get_callback_error(status));
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_connection_cb: Disconnected, reason: %d(%s)", status, get_callback_error(status));
+		if(mqtt_partial && MQTT_RX_Mutex_Take(100))
+		{
+			mqtt_rx_buffer_head = (mqtt_rx_buffer_head - mqtt_partial_bytes + MQTT_RX_BUFFER_MAX) % MQTT_RX_BUFFER_MAX;
+
+			if(mqtt_partial_bytes <= mqtt_rx_buffer_count)
+				mqtt_rx_buffer_count -= mqtt_partial_bytes;
+			else
+				mqtt_rx_buffer_count = 0;
+
+			mqtt_partial = false;
+			mqtt_partial_bytes = 0;
+			mqtt_len_pos = 0;
+			MQTT_RX_Mutex_Free();
+		}
 	}
 }
 
@@ -1205,12 +1287,12 @@ void dnsFound(const char *name, ip_addr_t *ipaddr, void *arg)
 		dns_resolved = true;
 		/* Try to reconnect immediately after resolving the host */
 		mqtt_loopsWithDisconnected = LOOPS_WITH_DISCONNECTED + 1;
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s resolution SUCCESS\r\n", name);
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s resolution SUCCESS", name);
 	}
 	else
 	{
 		dns_resolved = false;
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s resolution FAILED\r\n", name);
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s resolution FAILED", name);
 	}
 	dns_in_progress_time = 0;
 }
@@ -1227,7 +1309,7 @@ static int MQTT_do_connect(mqtt_client_t* client)
 	mqtt_host = CFG_GetMQTTHost();
 
 	if (!mqtt_host[0]) {
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host empty, not starting mqtt\r\n");
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host empty, not starting mqtt");
 		snprintf(mqtt_status_message, sizeof(mqtt_status_message), "mqtt_host empty, not starting mqtt");
 		return 0;
 	}
@@ -1242,7 +1324,7 @@ static int MQTT_do_connect(mqtt_client_t* client)
 #endif
 
 	if (dns_in_progress_time <= 0 && !dns_resolved) {
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_userName %s\r\nmqtt_pass %s\r\nmqtt_clientID %s\r\nmqtt_host %s:%d\r\n",
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_userName %s\r\nmqtt_pass %s\r\nmqtt_clientID %s\rmqtt_host %s:%d",
 			mqtt_userName,
 			/* do not log sensitive data */
 			//mqtt_pass,
@@ -1283,7 +1365,7 @@ static int MQTT_do_connect(mqtt_client_t* client)
 		if (hostEntry->h_addr_list && hostEntry->h_addr_list[0]) {
 			int len = hostEntry->h_length;
 			if (len > 4) {
-				addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host resolves to addr len > 4\r\n");
+				addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host resolves to addr len > 4");
 				len = 4;
 			}
 			memcpy(&mqtt_ip, hostEntry->h_addr_list[0], len);
@@ -1291,7 +1373,7 @@ static int MQTT_do_connect(mqtt_client_t* client)
 		else 
 #endif
 		{
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host resolves no addresses?\r\n");
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host resolves no addresses?");
 			snprintf(mqtt_status_message, sizeof(mqtt_status_message), "mqtt_host resolves no addresses?");
 			return 0;
 		}
@@ -1398,11 +1480,11 @@ static int MQTT_do_connect(mqtt_client_t* client)
 		mqtt_connect_result = res;
 		if (res != ERR_OK)
 		{
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Connect error in mqtt_client_connect - code: %d (%s)\n", res, get_error_name(res));
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Connect error in mqtt_client_connect - code: %d (%s)", res, get_error_name(res));
 			snprintf(mqtt_status_message, sizeof(mqtt_status_message), "mqtt_client_connect connect failed");
 			if (res == ERR_ISCONN)
 			{
-				mqtt_disconnect(mqtt_client);
+				MQTT_disconnect(mqtt_client);
 			}
 		}
 		else {
@@ -1413,7 +1495,7 @@ static int MQTT_do_connect(mqtt_client_t* client)
 	else {
 		if (dns_in_progress_time > 0)
 		{
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s is being resolved by gethostbyname\r\n", mqtt_host);
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s is being resolved by gethostbyname", mqtt_host);
 			dns_in_progress_time--;
 			/* Discount connection event if host is being resolved */
 			mqtt_connect_events--;
@@ -1422,7 +1504,7 @@ static int MQTT_do_connect(mqtt_client_t* client)
 		{
 			if (!dns_resolved)
 			{
-				addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s not found by gethostbyname\r\n", mqtt_host);
+				addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "mqtt_host %s not found by gethostbyname", mqtt_host);
 				snprintf(mqtt_status_message, sizeof(mqtt_status_message), "mqtt_host %s not found by gethostbyname", mqtt_host);
 			}
 		}
@@ -1442,6 +1524,9 @@ OBK_Publish_Result MQTT_PublishMain_StringInt(const char* sChannel, int iv, int 
 OBK_Publish_Result MQTT_PublishMain_StringFloat(const char* sChannel, float f, int maxDecimalPlaces, int flags)
 {
 	char valueStr[16];
+	if (isnan(f)) {
+		f = 0;
+	}
 
 	sprintf(valueStr, "%f", f);
 	// fix decimal places
@@ -1472,13 +1557,13 @@ OBK_Publish_Result MQTT_ChannelPublish(int channel, int flags)
 	if (CFG_HasFlag(OBK_FLAG_PUBLISH_MULTIPLIED_VALUES)) {
 		float dVal = CHANNEL_GetFinalValue(channel);
 		// Float value
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Channel has changed! Publishing %f to channel %i \n", dVal, channel);
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Channel has changed! Publishing %f to channel %i", dVal, channel);
 		sprintf(valueStr, "%f", dVal);
 	}
 	else {
 		int iVal = CHANNEL_Get(channel);
 		// Integer value
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Channel has changed! Publishing %i to channel %i \n", iVal, channel);
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Channel has changed! Publishing %i to channel %i", iVal, channel);
 		sprintf(valueStr, "%i", iVal);
 	}
 
@@ -1555,7 +1640,7 @@ commandResult_t MQTT_PublishFile(const void* context, const char* cmd, const cha
 	int flags = 0;
 	byte*data;
 
-	Tokenizer_TokenizeString(args, TOKENIZER_ALLOW_QUOTES | TOKENIZER_ALLOW_ESCAPING_QUOTATIONS);
+	Tokenizer_TokenizeString(args, TOKENIZER_ALLOW_QUOTES | TOKENIZER_ALLOW_ESCAPING_QUOTATIONS | TOKENIZER_EXPAND_EARLY);
 
 	if (Tokenizer_GetArgsCount() < 2) {
 		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "Publish command requires two arguments (topic and value)");
@@ -1567,7 +1652,7 @@ commandResult_t MQTT_PublishFile(const void* context, const char* cmd, const cha
 	if (Tokenizer_GetArgIntegerDefault(2, 0) != 0) {
 		flags = OBK_PUBLISH_FLAG_RAW_TOPIC_NAME;
 	}
-	data = LFS_ReadFile(fname);
+	data = LFS_ReadFileExpanding(fname);
 	if (data) {
 		ret = MQTT_PublishMain_StringString(topic, (const char*)data, flags);
 		free(data);
@@ -1782,7 +1867,8 @@ static BENCHMARK_TEST_INFO* info = NULL;
 #if WINDOWS
 
 #elif PLATFORM_BL602 || PLATFORM_W600 || PLATFORM_W800 || PLATFORM_ESPIDF || PLATFORM_TR6260 \
-	|| PLATFORM_REALTEK || PLATFORM_ECR6600 || PLATFORM_ESP8266 || PLATFORM_TXW81X || PLATFORM_RDA5981
+	|| PLATFORM_REALTEK || PLATFORM_ECR6600 || PLATFORM_ESP8266 || PLATFORM_TXW81X || PLATFORM_RDA5981 || PLATFORM_LN8825 \
+	|| PLATFORM_BL616 || PLATFORM_GD32VW553 || PLATFORM_MT7687
 static void mqtt_timer_thread(void* param)
 {
 	while (1)
@@ -1823,7 +1909,7 @@ commandResult_t MQTT_StartMQTTTestThread(const void* context, const char* cmd, c
 #if WINDOWS
 
 #elif PLATFORM_BL602 || PLATFORM_W600 || PLATFORM_W800 || PLATFORM_ESPIDF || PLATFORM_TR6260 \
-	|| PLATFORM_REALTEK || PLATFORM_ECR6600 || PLATFORM_ESP8266
+	|| PLATFORM_REALTEK || PLATFORM_ECR6600 || PLATFORM_ESP8266 || PLATFORM_LN8825 || PLATFORM_BL616 || PLATFORM_GD32VW553 || PLATFORM_MT7687
 	xTaskCreate(mqtt_timer_thread, "mqtt", 1024, (void*)info, 15, NULL);
 #elif PLATFORM_TXW81X
 	os_task_create("mqtt", mqtt_timer_thread, (void*)info, 15, 0, NULL, 1024);
@@ -1930,6 +2016,12 @@ void MQTT_init()
 #ifdef WINDOWS
 	mqtt_client = 0;
 #endif
+#if PLATFORM_ESPIDF
+	// Create this before connecting; receive callbacks run in the TCP/IP task.
+	if (g_rx_mutex == 0) {
+		g_rx_mutex = xSemaphoreCreateMutex();
+	}
+#endif
 
 	MQTT_InitCallbacks();
 
@@ -1995,6 +2087,10 @@ void MQTT_init()
 #endif
 
 
+	//cmddetail:{"name":"publishDriver","args":"TODO",
+	//cmddetail:"descr":"",
+	//cmddetail:"fn":"MQTT_PublishCommandDriver","file":"mqtt/new_mqtt.c","requires":"",
+	//cmddetail:"examples":""}
 	CMD_RegisterCommand("publishDriver", MQTT_PublishCommandDriver, NULL);
 }
 static float getInternalTemperature() {
@@ -2063,19 +2159,31 @@ OBK_Publish_Result MQTT_DoItemPublish(int idx)
 
 
 	case PUBLISHITEM_SELF_DATETIME:
-		//Drivers are only built on BK7231 chips
+// TIME_GetCurrentTime() is allways present
+/*		//Drivers are only built on BK7231 chips
 #ifndef OBK_DISABLE_ALL_DRIVERS
+
 		if (DRV_IsRunning("NTP")) {
-			sprintf(dataStr, "%d", NTP_GetCurrentTime());
-			return MQTT_DoItemPublishString("datetime", dataStr);
-		}
+*/
+#ifdef PLATFORM_ESP8266
+		// while all other platforms will accept uint32_t as long unsigned, ESP8266 needs %u 
+		// biuild fails otherwise because of -Werror=format
+		// src/mqtt/new_mqtt.c:2036:24: error: format '%ld' expects argument of type 'long int', but argument 3 has type 'uint32_t' {aka 'unsigned int'} [-Werror=format=]
+		// al other ESP:
+		/// src/mqtt/new_mqtt.c:2036:44: error: format '%d' expects argument of type 'int', but argument 3 has type 'uint32_t' {aka 'long unsigned int'} [-Werror=format=]
+		sprintf(dataStr, "%u", TIME_GetCurrentTime());
+#else
+		sprintf(dataStr, "%lu", TIME_GetCurrentTime());
+#endif
+		return MQTT_DoItemPublishString("datetime", dataStr);
+/*		}
 		else {
 			return OBK_PUBLISH_WAS_NOT_REQUIRED;
 		}
 #else
 		return OBK_PUBLISH_WAS_NOT_REQUIRED;
 #endif
-
+*/
 	case PUBLISHITEM_SELF_SOCKETS:
 		sprintf(dataStr, "%d", LWIP_GetActiveSockets());
 		return MQTT_DoItemPublishString("sockets", dataStr);
@@ -2181,15 +2289,22 @@ int MQTT_RunEverySecondUpdate()
 		return 0;
 	}
 	if (g_mqtt_bBaseTopicDirty) {
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT base topic is dirty, will reinit callbacks and reconnect\n");
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT base topic is dirty, will reinit callbacks and reconnect");
 		MQTT_InitCallbacks();
 		mqtt_reconnect = 5;
+#if PLATFORM_IR_PROXY
+		if(DRV_IsRunning("IR_Proxy"))
+		{
+			DRV_StopDriver("IR_Proxy");
+			DRV_StartDriver("IR_Proxy");
+		}
+#endif
 	}
 
 	// reconnect if went into MQTT library ERR_MEM forever loop
 	if (g_memoryErrorsThisSession >= 5)
 	{
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT will reconnect soon to fix ERR_MEM errors\n");
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT will reconnect soon to fix ERR_MEM errors");
 		g_memoryErrorsThisSession = 0;
 		mqtt_reconnect = 5;
 	}
@@ -2204,13 +2319,13 @@ int MQTT_RunEverySecondUpdate()
 	if (mqtt_reconnect > 0)
 	{
 		mqtt_reconnect--;
-		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT has pending reconnect in %i\n", mqtt_reconnect);
+		addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT has pending reconnect in %i", mqtt_reconnect);
 		if (mqtt_reconnect == 0)
 		{
 			// then if connected, disconnect, and then it will reconnect automatically in 2s
 			if (mqtt_client && res)
 			{
-				addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT will now do a forced reconnect\n");
+				addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MQTT will now do a forced reconnect");
 				MQTT_disconnect(mqtt_client);
 				mqtt_loopsWithDisconnected = LOOPS_WITH_DISCONNECTED - 2;
 			}
@@ -2219,7 +2334,7 @@ int MQTT_RunEverySecondUpdate()
 
 	if (mqtt_client == 0 || res == 0)
 	{
-		//addLogAdv(LOG_INFO,LOG_FEATURE_MAIN, "Timer discovers disconnected mqtt %i\n",mqtt_loopsWithDisconnected);
+		//addLogAdv(LOG_INFO,LOG_FEATURE_MAIN, "Timer discovers disconnected mqtt %i",mqtt_loopsWithDisconnected);
 		if (OTA_GetProgress() == -1)
 		{
 			mqtt_loopsWithDisconnected++;
@@ -2278,7 +2393,7 @@ int MQTT_RunEverySecondUpdate()
 		g_timeSinceLastMQTTPublish++;
 		if (OTA_GetProgress() != -1)
 		{
-			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "OTA started MQTT will be closed\n");
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "OTA started MQTT will be closed");
 			LOCK_TCPIP_CORE();
 			mqtt_disconnect(mqtt_client);
 			UNLOCK_TCPIP_CORE();
@@ -2324,7 +2439,7 @@ int MQTT_RunEverySecondUpdate()
 					if (publishRes != OBK_PUBLISH_WAS_NOT_REQUIRED)
 					{
 						if (false) {
-							addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "[g_bPublishAllStatesNow] item %i result %i\n", g_publishItemIndex, publishRes);
+							addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "[g_bPublishAllStatesNow] item %i result %i", g_publishItemIndex, publishRes);
 						}
 					}
 					// There are several things that can happen now
@@ -2338,11 +2453,12 @@ int MQTT_RunEverySecondUpdate()
 							break;
 						}
 					}
-					// OBK_PUBLISH_MUTEX_FAIL - MQTT is busy
+					// Stop on transient failures instead of hammering every remaining item.
 					if (publishRes == OBK_PUBLISH_MUTEX_FAIL
-						|| publishRes == OBK_PUBLISH_WAS_DISCONNECTED)
+						|| publishRes == OBK_PUBLISH_WAS_DISCONNECTED
+						|| publishRes == OBK_PUBLISH_MEM_FAIL)
 					{
-						// retry the same later
+						// Leave this item pending while MQTT has time to drain its queue.
 						break;
 					}
 					// OBK_PUBLISH_WAS_NOT_REQUIRED
@@ -2402,14 +2518,14 @@ MqttPublishItem_t* find_queue_reusable_item(MqttPublishItem_t* head) {
 void MQTT_QueuePublishWithCommand(const char* topic, const char* channel, const char* value, int flags, PostPublishCommands command) {
 	MqttPublishItem_t* newItem;
 	if (g_MqttPublishItemsQueued >= MQTT_MAX_QUEUE_SIZE) {
-		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Unable to queue! %i items already present\r\n", g_MqttPublishItemsQueued);
+		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Unable to queue! %i items already present", g_MqttPublishItemsQueued);
 		return;
 	}
 
 	if ((strlen(topic) > MQTT_PUBLISH_ITEM_TOPIC_LENGTH) ||
 		(strlen(channel) > MQTT_PUBLISH_ITEM_CHANNEL_LENGTH) ||
 		(strlen(value) > MQTT_PUBLISH_ITEM_VALUE_LENGTH)) {
-		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Unable to queue! Topic (%i), channel (%i) or value (%i) exceeds size limit\r\n",
+		addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "Unable to queue! Topic (%i), channel (%i) or value (%i) exceeds size limit",
 			strlen(topic), strlen(channel), strlen(value));
 		return;
 	}
@@ -2426,6 +2542,11 @@ void MQTT_QueuePublishWithCommand(const char* topic, const char* channel, const 
 
 		if (newItem == NULL) {
 			newItem = os_malloc(sizeof(MqttPublishItem_t));
+			if(newItem == NULL)
+			{
+				//addLogAdv(LOG_ERROR, LOG_FEATURE_MQTT, "os_malloc failed for MqttPublishItem_t");
+				return;
+			}
 			newItem->next = NULL;
 			get_queue_tail(g_MqttPublishQueueHead)->next = newItem; //Append new item
 		}
@@ -2564,18 +2685,20 @@ struct tm* cvt_date(char const* date, char const* time, struct tm* t)
 	return t;
 }
 struct tm* mbedtls_platform_gmtime_r(const mbedtls_time_t* tt, struct tm* tm_buf) {
-	// If NTP time not synced return compile time
+	// If time not synced return compile time
 	struct tm* ltm;
-	if (!NTP_IsTimeSynced()) {	
+	if (!TIME_IsTimeSynced()) {	
 		ltm = cvt_date(__DATE__, __TIME__, tm_buf);
 		if (log_gmtime_alt) {
-			addLogAdv(LOG_INFO, LOG_FEATURE_NTP, "MBEDTLS: NTP not synchronized. Using compile time: %04d/%02d/%02d %02d:%02d:%02d",
+			addLogAdv(LOG_INFO, LOG_FEATURE_MQTT, "MBEDTLS: TIME not synchronized. Using compile time: %04d/%02d/%02d %02d:%02d:%02d",
 				ltm->tm_year + 1900, ltm->tm_mon + 1, ltm->tm_mday, ltm->tm_hour, ltm->tm_min, ltm->tm_sec);
 			log_gmtime_alt = false; 
 		}			
 		return ltm;
 	}
-	return gmtime_r((time_t*)&g_ntpTime, tm_buf);
+	time_t devTime;
+	devTime=(time_t)TIME_GetCurrentTime();
+	return gmtime_r((time_t*)&devTime, tm_buf);
 }
 #endif  //MBEDTLS_PLATFORM_GMTIME_R_ALT
 
@@ -2586,16 +2709,16 @@ static int mbedtls_verify_cb(void* data, mbedtls_x509_crt* crt, int depth, uint3
 	((void)data);
 	char buf[1024];
 
-	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "Verify requested for (Depth% d) : \n", depth);
+	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "Verify requested for (Depth %d):", depth);
 	mbedtls_x509_crt_info(buf, sizeof(buf) - 1, "", crt);
-	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "\n%s", buf);
+	addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "%s", buf);
 
 	if ((*flags) == 0) {
-		addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "  This certificate has no flags\n");
+		addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "This certificate has no flags");
 	}
 	else {
 		mbedtls_x509_crt_verify_info(buf, sizeof(buf), "  ! ", *flags);
-		addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "%s\n", buf);
+		addLogAdv(LOG_DEBUG, LOG_FEATURE_MQTT, "%s", buf);
 	}
 	return 0;
 }

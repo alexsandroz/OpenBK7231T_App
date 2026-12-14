@@ -6,13 +6,18 @@
 #include "lwip/sockets.h"
 #include "lwip/ip_addr.h"
 #include "lwip/inet.h"
+#include <string.h>
 #include "../logging/logging.h"
+#include "../hal/hal_ota.h"
 #include "new_http.h"
 #if PLATFORM_ESP8266
 #define MAX_SOCKETS_TCP 2
+#endif
+#if PLATFORM_ESP8266
 #define REPLY_BUFFER_SIZE			1024
 #define INCOMING_BUFFER_SIZE		1024
 #define HTTP_CLIENT_STACK_SIZE		4096
+#define HTTP_CLIENT_STACK_SIZE		6144
 #endif
 #ifndef MAX_SOCKETS_TCP
 #define MAX_SOCKETS_TCP MEMP_NUM_TCP_PCB
@@ -79,18 +84,27 @@ static void tcp_client_thread(tcp_thread_t* arg)
 			break;
 		}
 		request.receivedLen += received;
+		request.received[request.receivedLen] = 0;
 		if(received < remaining)
+		{
+			break;
+		}
+		if(strstr(request.received, "\r\n\r\n") != NULL &&
+		   (strncmp(request.received, "POST /api/lfs/", 14) == 0 ||
+		    strncmp(request.received, "POST /api/ota", 13) == 0))
 		{
 			break;
 		}
 		// grow by INCOMING_BUFFER_SIZE
 		request.receivedLenmax += INCOMING_BUFFER_SIZE;
-		request.received = (char*)realloc(request.received, request.receivedLenmax + 2);
-		if(request.received == NULL)
+		char *newbuf = (char*)realloc(request.received, request.receivedLenmax + 2);
+		if(newbuf == NULL)
 		{
-			// no memory
-			goto exit;
+			ADDLOG_ERROR(LOG_FEATURE_HTTP, "TCP Client realloc failed");
+			request.receivedLenmax -= INCOMING_BUFFER_SIZE;
+			break;
 		}
+		request.received = buf = newbuf;
 	}
 	request.received[request.receivedLen] = 0;
 
@@ -106,13 +120,13 @@ static void tcp_client_thread(tcp_thread_t* arg)
 		goto exit;
 	}
 
-	//addLog( "TCP received string %s\n",buf );
+	//addLog( "TCP received string %s",buf );
 	// returns length to be sent if any
-	 // ADDLOG_DEBUG(LOG_FEATURE_HTTP,  "TCP will process packet of len %i\n", request.receivedLen );
+	 // ADDLOG_DEBUG(LOG_FEATURE_HTTP,  "TCP will process packet of len %i", request.receivedLen );
 	int lenret = HTTP_ProcessPacket(&request);
 	if(lenret > 0)
 	{
-		ADDLOG_DEBUG(LOG_FEATURE_HTTP, "TCP sending reply len %i\n", lenret);
+		ADDLOG_DEBUG(LOG_FEATURE_HTTP, "TCP sending reply len %i", lenret);
 		send(fd, reply, lenret, 0);
 	}
 
@@ -237,7 +251,7 @@ static void tcp_server_thread(beken_thread_arg_t arg)
 	}
 	ADDLOG_EXTRADEBUG(LOG_FEATURE_HTTP, "Socket bound on 0.0.0.0:%i", HTTP_SERVER_PORT);
 
-	err = listen(listen_sock, 0);
+	err = listen(listen_sock, (int)max_socks);
 	if(err != 0)
 	{
 		ADDLOG_ERROR(LOG_FEATURE_HTTP, "Error occurred during listen");
@@ -274,10 +288,14 @@ static void tcp_server_thread(beken_thread_arg_t arg)
 		{
 			sock[new_idx].fd = accept(listen_sock, (struct sockaddr*)&source_addr, &addr_len);
 
-#if LWIP_SO_RCVTIMEO && !PLATFORM_ECR6600 && !PLATFORM_TR6260
+#if LWIP_SO_RCVTIMEO
+#if LWIP_SO_SNDRCVTIMEO_NONSTANDARD
+			int tv = 30 * 1000;
+#else
 			struct timeval tv;
 			tv.tv_sec = 30;
 			tv.tv_usec = 0;
+#endif
 			setsockopt(sock[new_idx].fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
 #endif
 
@@ -308,7 +326,6 @@ static void tcp_server_thread(beken_thread_arg_t arg)
 					ADDLOG_ERROR(LOG_FEATURE_HTTP, "[sock=%d]: TCP Client thread creation failed!", sock[new_idx].fd);
 					lwip_close(sock[new_idx].fd);
 					sock[new_idx].fd = INVALID_SOCK;
-					goto error;
 				}
 			}
 		}
@@ -359,7 +376,7 @@ void HTTPServer_Start()
 		(beken_thread_arg_t)0);
 	if(err != kNoErr)
 	{
-		ADDLOG_ERROR(LOG_FEATURE_HTTP, "create \"TCP_server\" thread failed with %i!\r\n", err);
+		ADDLOG_ERROR(LOG_FEATURE_HTTP, "create \"TCP_server\" thread failed with %i!", err);
 	}
 }
 

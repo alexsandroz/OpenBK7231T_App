@@ -19,11 +19,7 @@ typedef struct ENERGY_METERING_DATA {
 #else
 	float ConsumptionHistory[2];
 #endif
-#ifdef PLATFORM_BEKEN_NEW
-	unsigned int ConsumptionResetTime;
-#else
 	time_t ConsumptionResetTime;
-#endif
 	unsigned char reseved[3];
 	char actual_mday;
 } ENERGY_METERING_DATA;
@@ -73,7 +69,7 @@ void HAL_FlashVars_SaveTotalConsumption(float total_consumption);
 void HAL_FlashVars_SaveEnergyExport(float f);
 float HAL_FlashVars_GetEnergyExport();
 
-#ifdef ENABLE_DRIVER_HLW8112SPI
+#if defined(ENABLE_DRIVER_HLW8112SPI) || defined(ENABLE_DRIVER_BL0939SPI)
 void HAL_FlashVars_SaveEnergy(ENERGY_DATA** data, int channel_count);
 void HAL_FlashVars_GetEnergy(ENERGY_DATA* data, ENERGY_CHANNEL channel);
 #endif

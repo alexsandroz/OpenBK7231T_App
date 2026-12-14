@@ -15,7 +15,7 @@
 
 #define DEFAULT_BOOT_SUCCESS_TIME 5
 
-mainConfig_t g_cfg;
+mainConfig_t g_cfg = { 0 };
 int g_configInitialized = 0;
 int g_cfg_pendingChanges = 0;
 
@@ -26,11 +26,7 @@ int g_cfg_pendingChanges = 0;
 #define MAIN_CFG_VERSION_V3 3
 // version 4 - bumped size by 1024,
 // added alternate ssid fields
-#if PLATFORM_W600
-#define MAIN_CFG_VERSION 3
-#else
 #define MAIN_CFG_VERSION 5
-#endif
 
 static byte CFG_CalcChecksum(mainConfig_t *inf) {
 	int header_size;
@@ -54,7 +50,7 @@ static byte CFG_CalcChecksum(mainConfig_t *inf) {
 	}
 	remaining_size = configSize - header_size;
 
-	ADDLOG_DEBUG(LOG_FEATURE_CFG, "CFG_CalcChecksum: header size %i, total size %i, rem size %i\n",
+	ADDLOG_DEBUG(LOG_FEATURE_CFG, "CFG_CalcChecksum: header size %i, total size %i, rem size %i",
 		header_size, configSize, remaining_size);
 
 	// This is more flexible method and won't be affected by field offsets
@@ -82,7 +78,7 @@ bool CFG_HasValidLEDCorrectionTable() {
 	}
 }
 void CFG_SetDefaultLEDCorrectionTable() {
-	addLogAdv(LOG_INFO, LOG_FEATURE_CFG, "CFG_SetDefaultLEDCorrectionTable: setting defaults\r\n");
+	addLogAdv(LOG_INFO, LOG_FEATURE_CFG, "CFG_SetDefaultLEDCorrectionTable: setting defaults");
 	for (int c = 0; c < 3; c++) {
 		g_cfg.led_corr.rgb_cal[c] = 1.0f;
 	}
@@ -136,38 +132,8 @@ void CFG_SetDefaultConfig() {
 
 	// group topic will be unique for each platform, so it's easy
 	// to do group OTA without worrying about feeding wrong RBL for wrong platform
-#if PLATFORM_BK7231T
-	strcpy_safe(g_cfg.mqtt_group, "bekens_t", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_BK7231N
-	strcpy_safe(g_cfg.mqtt_group, "bekens_n", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_W600
-	strcpy_safe(g_cfg.mqtt_group, "w600s", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_W800
-	strcpy_safe(g_cfg.mqtt_group, "w800s", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_XR809
-	strcpy_safe(g_cfg.mqtt_group, "xr809s", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_XR872
-	strcpy_safe(g_cfg.mqtt_group, "xr872s", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_XR806
-	strcpy_safe(g_cfg.mqtt_group, "xr806s", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_BL602
-	strcpy_safe(g_cfg.mqtt_group, "bl602s", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_ESPIDF
-	strcpy_safe(g_cfg.mqtt_group, "esp", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_TR6260
-	strcpy_safe(g_cfg.mqtt_group, "tr6260", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_ECR6600
-	strcpy_safe(g_cfg.mqtt_group, "ecr6600", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_RTL87X0C
-	strcpy_safe(g_cfg.mqtt_group, "rtl87x0c", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_RTL8710A
-	strcpy_safe(g_cfg.mqtt_group, "rtl8711am", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_RTL8710B
-	strcpy_safe(g_cfg.mqtt_group, "rtl8710b", sizeof(g_cfg.mqtt_group));
-#elif PLATFORM_RTL8720D
-	strcpy_safe(g_cfg.mqtt_group, "rtl8720d", sizeof(g_cfg.mqtt_group));
-#elif WINDOWS
-	strcpy_safe(g_cfg.mqtt_group, "bekens", sizeof(g_cfg.mqtt_group));
+#ifdef DEF_MQTT_GROUP
+	strcpy_safe(g_cfg.mqtt_group, DEF_MQTT_GROUP, sizeof(g_cfg.mqtt_group));
 #else
 	strcpy_safe(g_cfg.mqtt_group, "obks", sizeof(g_cfg.mqtt_group));
 #endif
@@ -439,6 +405,50 @@ const char *CFG_GetMQTTPass() {
 	return g_cfg.mqtt_pass;
 }
 
+bool CHANNEL_IsHumidity(int type) {
+	if (type == ChType_Humidity)
+		return true;
+	if (type == ChType_Humidity_div10)
+		return true;
+	return false;
+}
+bool CHANNEL_IsTemperature(int type) {
+	if (type == ChType_Temperature)
+		return true;
+	if (type == ChType_Temperature_div10)
+		return true;
+	if (type == ChType_Temperature_div100)
+		return true;
+	if (type == ChType_Temperature_div2)
+		return true;
+	return false;
+}
+bool CHANNEL_IsPressure(int type) {
+	if (type == ChType_Pressure_div100)
+		return true;
+	return false;
+}
+bool CHANNEL_GetGenericOfType(float *out, bool(*checker)(int type)) {
+	int i, t;
+
+	for (i = 0; i < CHANNEL_MAX; i++) {
+		t = g_cfg.pins.channelTypes[i];
+		if (checker(t)) {
+			*out = CHANNEL_GetFinalValue(i);
+			return true;
+		}
+	}
+	return false;
+}
+bool CHANNEL_GetGenericHumidity(float *out) {
+	return CHANNEL_GetGenericOfType(out, CHANNEL_IsHumidity);
+}
+bool CHANNEL_GetGenericTemperature(float *out) {
+	return CHANNEL_GetGenericOfType(out, CHANNEL_IsTemperature);
+}
+bool CHANNEL_GetGenericPressure(float *out) {
+	return CHANNEL_GetGenericOfType(out, CHANNEL_IsPressure);
+}
 void CHANNEL_SetType(int ch, int type) {
 	if (g_cfg.pins.channelTypes[ch] != type) {
 		g_cfg.pins.channelTypes[ch] = type;
@@ -749,6 +759,16 @@ uint32_t CFG_GetLFS_Size() {
 	}
 	return size;
 }
+// time to write log messages to lfs (0=disabled)
+uint8_t CFG_Get_log2lfs() {
+	return g_cfg.log2lfs;
+}
+void CFG_Set_log2lfs(uint8_t value) {
+	if(g_cfg.log2lfs != value) {
+		g_cfg.log2lfs = value;
+		g_cfg_pendingChanges++;
+	}
+}
 #endif
 
 #if MQTT_USE_TLS
@@ -827,7 +847,16 @@ void CFG_InitAndLoad() {
 #if ALLOW_WEB_PASSWORD
 	// add web admin password configuration
 	if (g_cfg.version<5) {
+#if defined(PLATFORM_W600)
+	// W600 changed from V3 to V5, so at this point
+	// we read a valid V3 config but need a V5 config.
+	// Memory might contain old data (from flash_vars)
+	// so let's zero complete additional memory (including g_cfg.webPassword, making it empty).
+		memset((char*)(&g_cfg) + MAGIC_CONFIG_SIZE_V3, 0, sizeof(mainConfig_t) - MAGIC_CONFIG_SIZE_V3);
+		g_cfg_pendingChanges ++;
+#else
 		strcpy_safe(g_cfg.webPassword, "", sizeof(g_cfg.webPassword));
+#endif
 	}
 #endif
 	g_cfg.version = MAIN_CFG_VERSION;

@@ -65,10 +65,10 @@
 	path = sdk/OpenXR806
 	url = https://github.com/openshwprojects/OpenXR806
 	branch = master
-[submodule "sdk/ESP8266_RTOS_SDK"]
-	path = sdk/ESP8266_RTOS_SDK
-	url = https://github.com/espressif/ESP8266_RTOS_SDK
-	branch = release/v3.4
+[submodule "sdk/OpenESP8266"]
+	path = sdk/OpenESP8266
+	url = https://github.com/NonPIayerCharacter/OpenESP8266
+	branch = obk
 [submodule "sdk/ameba-rtos"]
 	path = sdk/ameba-rtos
 	url = https://github.com/Ameba-AIoT/ameba-rtos
@@ -80,4 +80,24 @@
 [submodule "sdk/OpenRDA5981"]
 	path = sdk/OpenRDA5981
 	url = https://github.com/NonPIayerCharacter/OpenRDA5981
+	branch = master
+[submodule "sdk/OpenLN8825"]
+	path = sdk/OpenLN8825
+	url = https://github.com/NonPIayerCharacter/OpenLN8825
+	branch = master
+[submodule "sdk/bouffalo_sdk"]
+	path = sdk/bouffalo_sdk
+	url = https://github.com/bouffalolab/bouffalo_sdk
+	branch = master
+[submodule "sdk/OpenGD32VW553"]
+	path = sdk/OpenGD32VW553
+	url = https://github.com/NonPIayerCharacter/OpenGD32VW553
+	branch = main
+[submodule "sdk/OpenBK7239N"]
+	path = sdk/OpenBK7239N
+	url = https://github.com/NonPIayerCharacter/OpenBK7239N
+	branch = master
+[submodule "sdk/OpenMT7687"]
+	path = sdk/OpenMT7687
+	url = https://github.com/NonPIayerCharacter/OpenMT7687
 	branch = master

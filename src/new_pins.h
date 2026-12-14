@@ -184,14 +184,14 @@ typedef enum ioRole_e {
 	IOR_BP5758D_CLK,
 	//iodetail:{"name":"BP1658CJ_DAT",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"BP1658CJ DAT pin for BP5758D modified-I2C twowire LED driver, used in RGBCW lights. Set both required BP1658CJ pins to autostart the related driver. Don't forget to Map the colors order later, so colors are not mixed.",
+	//iodetail:"descr":"BP1658CJ DAT pin for BP1658CJ modified-I2C twowire LED driver, used in RGBCW lights. Set both required BP1658CJ pins to autostart the related driver. Don't forget to Map the colors order later, so colors are not mixed.",
 	//iodetail:"enum":"IOR_BP1658CJ_DAT",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
 	IOR_BP1658CJ_DAT,
 	//iodetail:{"name":"BP1658CJ_CLK",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"BP1658CJ CLK pin for BP5758D modified-I2C twowire LED driver, used in RGBCW lights. Set both required BP1658CJ pins to autostart the related driver. Don't forget to Map the colors order later, so colors are not mixed.",
+	//iodetail:"descr":"BP1658CJ CLK pin for BP1658CJ modified-I2C twowire LED driver, used in RGBCW lights. Set both required BP1658CJ pins to autostart the related driver. Don't forget to Map the colors order later, so colors are not mixed.",
 	//iodetail:"enum":"IOR_BP1658CJ_CLK",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
@@ -268,7 +268,7 @@ typedef enum ioRole_e {
 	IOR_UCS1912_DIN,
 	//iodetail:{"name":"SM16703P_DIN",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"WIP driver, write a post on Elektroda if you need it working",
+	//iodetail:"descr":"SPI DIN data pin for SM16703P RGB LED driver. Set this role and call startDriver SM16703P to use it. Also used by the SM15155E 5-channel LED driver; set this same role and call startDriver SM15155E to use it.",
 	//iodetail:"enum":"IOR_SM16703P_DIN",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
@@ -485,14 +485,14 @@ typedef enum ioRole_e {
 	IOR_SGP_DAT,
 	//iodetail:{"name":"ADC_Button",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"Single ADC with multiple buttons connected.d",
+	//iodetail:"descr":"Single ADC with multiple buttons connected.",
 	//iodetail:"enum":"IOR_ADC_Button",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
 	IOR_ADC_Button,
 	//iodetail:{"name":"GN6932_CLK",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"GN6932 LED Display Driver - Clock pi",
+	//iodetail:"descr":"GN6932 LED Display Driver - Clock pin",
 	//iodetail:"enum":"IOR_GN6932_CLK",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
@@ -555,35 +555,35 @@ typedef enum ioRole_e {
 	IOR_KP18058_DAT,
 	//iodetail:{"name":"DS1820_IO",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"vers simple OneWire Temp sensor DS1820",
+	//iodetail:"descr":"very simple OneWire Temp sensor DS1820",
 	//iodetail:"enum":"IOR_DS1820_IO",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
 	IOR_DS1820_IO,
 	//iodetail:{"name":"PWM_ScriptOnly",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"",
+	//iodetail:"descr":"Like PWM, but excluded from automatic LED/light generation logic. Intended for direct channel control such as scripts or manual channel updates.",
 	//iodetail:"enum":"IOR_PWM_ScriptOnly",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
 	IOR_PWM_ScriptOnly,
 	//iodetail:{"name":"PWM_ScriptOnly_n",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"",
+	//iodetail:"descr":"Like PWM_ScriptOnly, but with inverted duty cycle. Excluded from automatic LED/light generation logic and intended for direct channel control.",
 	//iodetail:"enum":"IOR_PWM_ScriptOnly_n",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
 	IOR_PWM_ScriptOnly_n,
 	//iodetail:{"name":"Counter_f",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"",
+	//iodetail:"descr":"Counts pulses on falling edge (transition from high to low). Each transitions adds 1 to linked channel.",
 	//iodetail:"enum":"IOR_Counter_f",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
 	IOR_Counter_f,
 	//iodetail:{"name":"Counter_r",
 	//iodetail:"title":"TODO",
-	//iodetail:"descr":"",
+	//iodetail:"descr":"Counts pulses on rising edge (transition from low to high). Each transitions adds 1 to linked channel.",
 	//iodetail:"enum":"IOR_Counter_r",
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":""}
@@ -616,6 +616,90 @@ typedef enum ioRole_e {
 	//iodetail:"file":"new_pins.h",
 	//iodetail:"driver":"HLW8112SPI"}
 	IOR_HLW8112_SCSN,
+	//iodetail:{"name":"RCRecv",
+	//iodetail:"title":"RCRecv Pin",
+	//iodetail:"descr":"433MHz RC receiver input (uses internal pull-up).",
+	//iodetail:"enum":"IOR_RCRecv",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"RC"}
+	IOR_RCRecv,
+	//iodetail:{"name":"RCRecv_nPup",
+	//iodetail:"title":"RCRecv_nPup Pin",
+	//iodetail:"descr":"433MHz RC receiver input without internal pull-up.",
+	//iodetail:"enum":"IOR_RCRecv_nPup",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"RC"}
+	IOR_RCRecv_nPup,
+	//iodetail:{"name":"Button_pd",
+	//iodetail:"title":"TODO",
+	//iodetail:"descr":"same as Button but with pulldown instead pullup",
+	//iodetail:"enum":"IOR_Button_pd",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":""}
+	IOR_Button_pd,
+	//iodetail:{"name":"Button_pd_n",
+	//iodetail:"title":"TODO",
+	//iodetail:"descr":"Same as Button_pd, but with inverted logic.",
+	//iodetail:"enum":"IOR_Button_pd_n",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":""}
+	IOR_Button_pd_n,
+	//iodetail:{"name":"ToggleChannelOnToggle_pd",
+	//iodetail:"title":"TODO",
+	//iodetail:"descr":"pulldown version of ToggleChannelOnToggle",
+	//iodetail:"enum":"IOR_ToggleChannelOnToggle_pd",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":""}
+	IOR_ToggleChannelOnToggle_pd,
+	//iodetail:{"name":"ShutterA",
+	//iodetail:"title":"ShutterA Pin",
+	//iodetail:"descr":"Shutter relay A.",
+	//iodetail:"enum":"IOR_ShutterA",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"RC"}
+	IOR_ShutterA,
+	//iodetail:{"name":"ShutterB",
+	//iodetail:"title":"ShutterB Pin",
+	//iodetail:"descr":"Shutter relay B.",
+	//iodetail:"enum":"IOR_ShutterB",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"RC"}
+	IOR_ShutterB,
+	//iodetail:{"name":"Button_ShutterUp",
+	//iodetail:"title":"Button_ShutterUp Pin",
+	//iodetail:"descr":"Pressing this button will start shutter up move. Double click will stop move.",
+	//iodetail:"enum":"IOR_Button_ShutterUp",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"RC"}
+	IOR_Button_ShutterUp,
+	//iodetail:{"name":"Button_ShutterDown",
+	//iodetail:"title":"Button_ShutterDown Pin",
+	//iodetail:"descr":"Pressing this button will start shutter down move. Double click will stop move.",
+	//iodetail:"enum":"IOR_Button_ShutterDown",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"RC"}
+	IOR_Button_ShutterDown,
+	//iodetail:{"name":"BL0939_SCLK",
+	//iodetail:"title":"BL0939 SCLK Pin",
+	//iodetail:"descr":"Software SPI clock pin for BL0939 SPI energy measuring devices.",
+	//iodetail:"enum":"IOR_BL0939_SCLK",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"BL0939SPI"}
+	IOR_BL0939_SCLK,
+	//iodetail:{"name":"BL0939_MOSI",
+	//iodetail:"title":"BL0939 MOSI Pin",
+	//iodetail:"descr":"Software SPI MOSI/SDI pin for BL0939 SPI energy measuring devices.",
+	//iodetail:"enum":"IOR_BL0939_MOSI",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"BL0939SPI"}
+	IOR_BL0939_MOSI,
+	//iodetail:{"name":"BL0939_MISO",
+	//iodetail:"title":"BL0939 MISO Pin",
+	//iodetail:"descr":"Software SPI MISO/SDO pin for BL0939 SPI energy measuring devices.",
+	//iodetail:"enum":"IOR_BL0939_MISO",
+	//iodetail:"file":"new_pins.h",
+	//iodetail:"driver":"BL0939SPI"}
+	IOR_BL0939_MISO,
 	//iodetail:{"name":"Total_Options",
 	//iodetail:"title":"TODO",
 	//iodetail:"descr":"Current total number of available IOR roles",
@@ -1085,6 +1169,27 @@ typedef enum channelType_e {
 	//chandetail:"file":"new_pins.h",
 	//chandetail:"driver":""}
 	ChType_ReadOnlyEnum,
+	//chandetail:{"name":"Current_div10",
+	//chandetail:"title":"TODO",
+	//chandetail:"descr":"For TuyaMCU power metering. Not used for BL09** and CSE** sensors. Divider is used by TuyaMCU, because TuyaMCU sends always values as integers so we have to divide them before displaying on UI",
+	//chandetail:"enum":"ChType_Current_div10",
+	//chandetail:"file":"new_pins.h",
+	//chandetail:"driver":""}
+	ChType_Current_div10,
+	//chandetail:{"name":"Illuminance_div10",
+	//chandetail:"title":"Illuminance_div10",
+	//chandetail:"descr":"Illuminance in Lux",
+	//chandetail:"enum":"ChType_Illuminance_div10",
+	//chandetail:"file":"new_pins.h",
+	//chandetail:"driver":""}
+	ChType_Illuminance_div10,
+	//chandetail:{"name":"Frequency",
+	//chandetail:"title":"TODO",
+	//chandetail:"descr":"For TuyaMCU power metering. Not used for BL09** and CSE** sensors.",
+	//chandetail:"enum":"ChType_Frequency",
+	//chandetail:"file":"new_pins.h",
+	//chandetail:"driver":""}
+	ChType_Frequency,
 	//chandetail:{"name":"Max",
 	//chandetail:"title":"TODO",
 	//chandetail:"descr":"This is the current total number of available channel types.",
@@ -1107,7 +1212,7 @@ typedef enum channelType_e {
 #define PLATFORM_GPIO_MAX 17
 #elif PLATFORM_W800
 #define PLATFORM_GPIO_MAX 44
-#elif PLATFORM_LN882H
+#elif PLATFORM_LN882H || PLATFORM_LN8825
 #define PLATFORM_GPIO_MAX 26
 #elif PLATFORM_ESPIDF
 #ifdef CONFIG_IDF_TARGET_ESP32C3
@@ -1130,7 +1235,8 @@ typedef enum channelType_e {
 #define PLATFORM_GPIO_MAX 0
 #endif
 #elif PLATFORM_ESP8266
-#define PLATFORM_GPIO_MAX 13
+// 2025-11-22 - I added ADC, so bump from 13 to 14
+#define PLATFORM_GPIO_MAX 14
 #elif PLATFORM_TR6260
 #define PLATFORM_GPIO_MAX 25
 #elif PLATFORM_RTL87X0C
@@ -1149,6 +1255,16 @@ typedef enum channelType_e {
 #define PLATFORM_GPIO_MAX 40
 #elif PLATFORM_RDA5981
 #define PLATFORM_GPIO_MAX 29
+#elif PLATFORM_BL616
+#define PLATFORM_GPIO_MAX 35
+#elif PLATFORM_GD32VW553
+#define PLATFORM_GPIO_MAX 48
+#elif PLATFORM_ARMINO
+#define PLATFORM_GPIO_MAX SOC_GPIO_NUM
+#elif PLATFORM_RTL8196C
+#define PLATFORM_GPIO_MAX 32
+#elif PLATFORM_MT7687
+#define PLATFORM_GPIO_MAX 28
 #else
 #define PLATFORM_GPIO_MAX 29
 #endif
@@ -1179,7 +1295,7 @@ typedef enum channelType_e {
 #define SPECIAL_CHANNEL_FLASHVARS_LAST	264
 
 
-#if PLATFORM_W800 || PLATFORM_BK7252 || PLATFORM_BK7252N || PLATFORM_XR872
+#if PLATFORM_W800 || PLATFORM_BK7252 || PLATFORM_BK7252N || PLATFORM_XR872 || PLATFORM_BL616 || PLATFORM_GD32VW553
 
 #define MAX_PIN_ROLES 48
 
@@ -1216,7 +1332,7 @@ typedef struct pinsState_s
 	byte channelTypes[CHANNEL_MAX];
 } pinsState_t;
 
-#elif PLATFORM_RTL8720D || PLATFORM_RTL8721DA || PLATFORM_RTL8720E || PLATFORM_TXW81X
+#elif PLATFORM_RTL8720D || PLATFORM_RTL8721DA || PLATFORM_RTL8720E || PLATFORM_TXW81X || PLATFORM_BK7236
 
 #define MAX_PIN_ROLES 64
 
@@ -1441,92 +1557,213 @@ typedef struct mainConfig_s {
 	//pins at offs 0x0000033E
 	// 160 bytes
 	pinsState_t pins;
-	// startChannelValues at offs 0x000003DE
-	// 64 * 2
+	// pinsState_t size is PLATFORM-DEPENDENT:
+	//   D  else / default / ESP8266:               roles[32]+channels[32]+channels2[32]+channelTypes[64] = 160 bytes (0xA0)
+	//   A  W800 / BK7252 / BK7252N / XR872 / BL616: roles[48]+channels[48]+channels2[48]+channelTypes[64] = 208 bytes (0xD0)
+	//   B  ESPIDF:                                  roles[50]+channels[50]+channels2[50]+channelTypes[64] = 214 bytes (0xD6)
+	//   C  RTL8720D / RTL8721DA / RTL8720E / TXW81X: roles[64]+channels[64]+channels2[64]+channelTypes[64] = 256 bytes (0x100)
+	// All offsets AFTER this field therefore differ by platform group.
+	//
+	// startChannelValues at offset:
+	//   0x000003DE (D: else/default/ESP8266)
+	//   0x0000040E (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x00000414 (B: ESPIDF)
+	//   0x0000043E (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	short startChannelValues[CHANNEL_MAX];
-	// unused_fill at offs 0x0000045E 
-	short unused_fill; // correct alignment
-	// dgr_sendFlags at offs 0x00000460 
+	// log2lfs at offset:
+	//   0x0000045E (D: else/default/ESP8266)
+	//   0x0000048E (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x00000494 (B: ESPIDF)
+	//   0x000004BE (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
+	//
+	// log2lfs usage / meaning:
+	// 0: disabled  - else: combined number of seconds to log (for logging at startup) + number of repetitions
+	// use log2lf % LOG2LFS_BASE for "seconds to log", log2lfs / LOG2LFS_BASE for the number of startups to folow (reduce by 31 for every start, if < LOG2LFS_BASE, set to 0)
+	// for LOG2LFS_BASE 31 it's
+	// 0 : don't log
+	// 1 - 30: log (once) for 1 to 30 seconds, set to 0 afterwards
+	// 31 / 62 93 ... invalid / don't log
+	// 32 - 61 : log for (log2lfs - 31) seconds during two starts --> set to (log2lfs - 31) after logging, so one log to follow
+	// ...
+	// after logging : log2lfs =  (log2lfs >= 31) ? (log2lfs - 31) : 0
+	uint8_t log2lfs;
+	// for two byte alignment:
+	byte unused_fill; // correct alignment
+#if PLATFORM_ESPIDF
+	//   0x00000496 (for ESPIDF)
+	//		--> NOT aligned for 4 byte int
+	//		--> will be padded to 0x00000498
+	// 	so add short to make this visible !!!
+	short unused_espidf;
+#endif
+	// dgr_sendFlags at offset:
+	//   0x00000460 (D: else/default/ESP8266)
+	//   0x00000490 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x00000498 (B: ESPIDF) - now 4 byte aligned
+	//   0x000004C0 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	int dgr_sendFlags;
-	// dgr_recvFlags at offs 0x00000464 
+	// dgr_recvFlags at offset:
+	//   0x00000464 (D: else/default/ESP8266)
+	//   0x00000494 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x0000049C (B: ESPIDF)
+	//   0x000004C4 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	int dgr_recvFlags;
-	// dgr_name at offs 0x00000468
+	// dgr_name at offset:
+	//   0x00000468 (D: else/default/ESP8266)
+	//   0x00000498 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004A0 (B: ESPIDF)
+	//   0x000004C8 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	char dgr_name[16];
-	// at offs 0x478
+	// ntpServer at offset:
+	//   0x00000478 (D: else/default/ESP8266)
+	//   0x000004A8 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004B0 (B: ESPIDF)
+	//   0x000004D8 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	char ntpServer[32];
+	// cal at offset:
+	//   0x00000498 (D: else/default/ESP8266)
+	//   0x000004C8 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004D0 (B: ESPIDF)
+	//   0x000004F8 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	// 8 * 4 = 32 bytes
 	cfgPowerMeasurementCalibration_t cal;
-	// offs 0x000004B8
+	// buttonShortPress at offset:
+	//   0x000004B8 (D: else/default/ESP8266)
+	//   0x000004E8 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004F0 (B: ESPIDF)
+	//   0x00000518 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	// short press 1 means 100 ms short press time
 	// So basically unit is 0.1 second
 	byte buttonShortPress;
-	// offs 0x000004B9
+	// buttonLongPress at offset:
+	//   0x000004B9 (D: else/default/ESP8266)
+	//   0x000004E9 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004F1 (B: ESPIDF)
+	//   0x00000519 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	byte buttonLongPress;
-	// offs 0x000004BA
+	// buttonHoldRepeat at offset:
+	//   0x000004BA (D: else/default/ESP8266)
+	//   0x000004EA (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004F2 (B: ESPIDF)
+	//   0x0000051A (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	byte buttonHoldRepeat;
-	// offs 0x000004BB
+	// unused_fill1 at offset:
+	//   0x000004BB (D: else/default/ESP8266)
+	//   0x000004EB (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004F3 (B: ESPIDF)
+	//   0x000004F1 (B: ESPIDF)
+	//   0x0000051B (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	byte unused_fill1;
 
-	// offset 0x000004BC
-	unsigned long LFS_Size; // szie of LFS volume.  it's aligned against the end of OTA
+	// LFS_Size at offset:
+	//   0x000004BC (D: else/default/ESP8266)
+	//   0x000004EC (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004F4 (B: ESPIDF)
+	//   0x0000051C (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
+	// NOTE: 'unsigned long' is 4 bytes on all supported 32-bit platforms.
+	// Caution: On 64 bit platforms (like Linux simulator) compiler will use
+	// alignment to reach 0x4C0 ('unsigned long' is 8 bytes (LP64/64-bit))
+	// so the following is only valid for 32 bit targets!
+	unsigned long LFS_Size; // size of LFS volume, aligned against the end of OTA
+	// loggerFlags at offset:
+	//   0x000004C0 (D: else/default/ESP8266)
+	//   0x000004F0 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x000004F8 (B: ESPIDF)
+	//   0x00000520 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	int loggerFlags;
-#if PLATFORM_W800 || PLATFORM_BK7252 || PLATFORM_BK7252N || PLATFORM_XR872
+// unusedSectorAB: sized per platform to keep obkStaticIP_t
+// and the fields following them aligned "identically".
+//
+// Sadly this (by incident, I suppose) doesn't align all eqal, but builds two groups:
+//	groups A, B and D:	they "land" at 0x0527 after this
+// 	group C (RTL...):	they "land" 2 bytes earlier (staticIP at 0x0525 instead of 0x0527).
+//		this is later "fixed" with the 4 byte alignment/padding for "led_corr"
+#if PLATFORM_W800 || PLATFORM_BK7252 || PLATFORM_BK7252N || PLATFORM_XR872 || PLATFORM_BL616 || PLATFORM_GD32VW553
 	byte unusedSectorAB[51];
 #elif PLATFORM_ESPIDF
 	byte unusedSectorAB[43];
-#elif PLATFORM_RTL8720D || PLATFORM_RTL8721DA || PLATFORM_RTL8720E || PLATFORM_TXW81X
+#elif PLATFORM_RTL8720D || PLATFORM_RTL8721DA || PLATFORM_RTL8720E || PLATFORM_TXW81X || PLATFORM_BK7236
 	byte unusedSectorAB;
 #else    
 	byte unusedSectorAB[99];
 #endif    
+	// staticIP at offset:
+	//   0x00000527 (D: else/default/ESP8266)
+	//   0x00000527 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x00000527 (B: ESPIDF)
+	//   0x00000525 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	obkStaticIP_t staticIP;
+	// ledRemap_t (5 bytes) at offset:
+	//   0x00000537 (D: else/default/ESP8266)
+	//   0x00000537 (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x00000537 (B: ESPIDF)
+	//   0x00000535 (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X)
 	ledRemap_t ledRemap;
+	// actual offset:
+	//   0x0000053C (D: else/default/ESP8266)
+	//   0x0000053C (A: W800/BK7252/BK7252N/XR872/BL616)
+	//   0x0000053C (B: ESPIDF)
+	//   0x0000053A (C: RTL8720D/RTL8721DA/RTL8720E/TXW81X) NOT 4 byte aligend for led_corr using floats!
+	// 	--> make padding to start at 0x0000053C visible with a short
+#if PLATFORM_RTL8720D || PLATFORM_RTL8721DA || PLATFORM_RTL8720E || PLATFORM_TXW81X
+	short unused_RTL;
+#endif
+	// so from now on, all platforms are "aligned" to the same adresses
+	// led_corr_t (24 bytes) at offset:
+	//   0x0000053C
+	//
 	led_corr_t led_corr;
+	// mqtt_group at offset:
+	//   0x00000554
 	// alternate topic name for receiving MQTT commands
-	// offset 0x00000554
 	char mqtt_group[64];
-	// offs 0x00000594
+	// unused_bytefill at offset:
+	//   0x00000594
 	byte unused_bytefill[3];
-	// offs 0x00000597
+	// timeRequiredToMarkBootSuccessfull at offset:
+	//   0x00000597
 	byte timeRequiredToMarkBootSuccessfull;
-	//offs 0x00000598
+	// ping_interval at offset:
+	//   0x00000598
 	int ping_interval;
+	// ping_seconds at offset:
+	//   0x0000059C
 	int ping_seconds;
-	// 0x000005A0
+	// ping_host at offset:
+	//   0x000005A0
 	char ping_host[64];
-	// ofs 0x000005E0 (dec 1504)
-	//char initCommandLine[512];
-#if PLATFORM_W600 || PLATFORM_W800
-#define ALLOW_SSID2 0
-#define ALLOW_WEB_PASSWORD 0
-	char initCommandLine[512];
-#else
 #define ALLOW_SSID2 1
 #define ALLOW_WEB_PASSWORD 1
+	// initCommandLine at offset:
+	//   0x000005E0 (dec 1504)
+	//char initCommandLine[512];
 	char initCommandLine[1568];
-	// offset 0x00000C00 (3072 decimal)
+	// wifi_ssid2 at offset:
+	//   0x00000C00 (3072 decimal)
 	char wifi_ssid2[64];
-	// offset 0x00000C40 (3136 decimal)
+	// wifi_pass2 at offset:
+	//   0x00000C40 (3136 decimal)
 	char wifi_pass2[68];
-	// offset 0x00000C84 (3204 decimal)
+	// webPassword at offset:
+	//   0x00000C84 (3204 decimal)
 	char webPassword[33];
-	// offset 0x00000CA5 (3237 decimal)
+	// mqtt_use_tls at offset:
+	//   0x00000CA5 (3237 decimal)
 	byte mqtt_use_tls;
-	// offset 0x00000CA6 (3238 decimal)
+	// mqtt_verify_tls_cert at offset:
+	//   0x00000CA6 (3238 decimal)
 	byte mqtt_verify_tls_cert;
-	// offset 0x00000CA7 (3239 decimal)
+	// mqtt_cert_file at offset:
+	//   0x00000CA7 (3239 decimal)
 	char mqtt_cert_file[20];
-	// offset 0x00000CBB (3259 decimal)
+	// disable_web_server at offset:
+	//   0x00000CBB (3259 decimal)
 	byte disable_web_server;
-	// offset 0x00000CBC (3260 decimal)
-#if PLATFORM_BEKEN
-	obkFastConnectData_t fcdata;
-	// offset 0x00000D0C (3340 decimal)
-	char unused[244];
-#else
+	// unused at offset:
+	//   0x00000CBC (3260 decimal)
 	char unused[324];
-#endif
-#endif
+	// total struct size:
+	//   0x0E00 (= 3584 bytes)
 } mainConfig_t;
 
 // one sector is 4096 so it we still have some expand possibility
@@ -1584,6 +1821,13 @@ bool CHANNEL_IsPowerRelayChannel(int ch);
 // See: enum channelType_t
 void CHANNEL_SetType(int ch, int type);
 int CHANNEL_GetType(int ch);
+bool CHANNEL_IsHumidity(int type);
+bool CHANNEL_IsTemperature(int type);
+bool CHANNEL_IsPressure(int type);
+bool CHANNEL_GetGenericOfType(float *out, bool(*checker)(int type));
+bool CHANNEL_GetGenericHumidity(float *out);
+bool CHANNEL_GetGenericTemperature(float *out);
+bool CHANNEL_GetGenericPressure(float *out);
 void CHANNEL_SetFirstChannelByTypeEx(int requiredType, int newVal, int ausemovingaverage);
 void CHANNEL_SetFirstChannelByType(int requiredType, int newVal);
 // CHANNEL_SET_FLAG_*
@@ -1635,5 +1879,10 @@ void FV_UpdateStartupSSIDIfChanged_StoredValue(int assidindex);
 float XJ_MovingAverage_float(float aprevvalue, float aactvalue);
 int XJ_MovingAverage_int(int aprevvalue, int aactvalue);
 #endif
+
+// Find index of a pin from string.
+// Either a number or an alias for a pin.
+// used e.g. for Tokenizer_GetPin()
+int PIN_FindIndexFromString(const char *name);
 
 #endif

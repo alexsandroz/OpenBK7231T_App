@@ -6,6 +6,7 @@
 #include "../driver/drv_public.h"
 #include "../new_pins.h"
 #include "../cmnds/cmd_enums.h"
+#include "../driver/drv_local.h"
 
 #if ENABLE_HA_DISCOVERY
 
@@ -138,6 +139,14 @@ void hass_populate_unique_id(ENTITY_TYPE type, int index, char* uniq_id, int ase
 	case HASS_SELECT:
 		sprintf(uniq_id, "%s_%s", longDeviceName, "select");
 		break;
+#if ENABLE_DRIVER_IR_PROXY
+	case HASS_IRRECV:
+		sprintf(uniq_id, "%s_%s", longDeviceName, "infrared_r");
+		break;
+	case HASS_IRSEND:
+		sprintf(uniq_id, "%s_%s", longDeviceName, "infrared_s");
+		break;
+#endif
 	default:
 		// TODO: USE type here as well?
 		// If type is not set, and we use "sensor" naming, we can easily make collision
@@ -214,6 +223,12 @@ void hass_populate_device_config_channel(ENTITY_TYPE type, char* uniq_id, HassDe
 	case HASS_BUTTON:
 		sprintf(info->channel, "button/%s/config", uniq_id);
 		break;
+#if ENABLE_DRIVER_IR_PROXY
+	case HASS_IRRECV:
+	case HASS_IRSEND:
+		sprintf(info->channel, "infrared/%s/config", uniq_id);
+		break;
+#endif
 	default:
 		sprintf(info->channel, "sensor/%s/config", uniq_id);
 		break;
@@ -276,9 +291,9 @@ HassDeviceInfo* hass_createSelectEntity(const char* state_topic, const char* com
 	// Initialize device info for a single select entity
 	HassDeviceInfo* info = hass_init_device_info(HASS_SELECT, 0, NULL, NULL, 0, title);
 
-	// Set entity properties
-	cJSON_AddStringToObject(info->root, "name", title);
-	cJSON_AddStringToObject(info->root, "unique_id", title); // Using title as unique_id for simplicity; adjust if needed
+	// Set entity properties. `name` and `uniq_id` already exist, so replace the
+	// name rather than adding a second one, and leave identity to uniq_id.
+	cJSON_ReplaceItemInObject(info->root, "name", cJSON_CreateString(title));
 	cJSON_AddStringToObject(info->root, "state_topic", state_topic);
 	cJSON_AddStringToObject(info->root, "command_topic", command_topic);
 
@@ -289,10 +304,8 @@ HassDeviceInfo* hass_createSelectEntity(const char* state_topic, const char* com
 	}
 	cJSON_AddItemToObject(info->root, "options", select_options);
 
-	// Set availability
-	cJSON_AddStringToObject(info->root, "availability_topic", "~/status");
-	cJSON_AddStringToObject(info->root, "payload_available", "online");
-	cJSON_AddStringToObject(info->root, "payload_not_available", "offline");
+	// Availability is published by hass_init_device_info as avty_t (~/connected,
+	// the MQTT will topic). ~/status is not a topic this firmware ever publishes.
 
 	// Set configuration channel for select entity
 	sprintf(info->channel, "select/%s/config", info->unique_id);
@@ -324,7 +337,7 @@ static void generate_command_template(int numoptions, const char* options[], cha
 	snprintf(buffer + len, bufsize - len, "} [value] }}");
 }
 
-HassDeviceInfo* hass_createSelectEntityIndexed(const char* state_topic, const char* command_topic, int numoptions,
+HassDeviceInfo* hass_createSelectEntityIndexed(int index, const char* state_topic, const char* command_topic, int numoptions,
 	const char* options[], const char* title) {
 
 	char value_template[512];
@@ -333,16 +346,44 @@ HassDeviceInfo* hass_createSelectEntityIndexed(const char* state_topic, const ch
 	char command_template[512];
 	generate_command_template(numoptions, options, command_template, sizeof(command_template));
 
-	return hass_createSelectEntityIndexedCustom(state_topic, command_topic, numoptions, options, title,
+	return hass_createSelectEntityIndexedCustom(index, state_topic, command_topic, numoptions, options, title,
 		value_template, command_template);
 }
 
-HassDeviceInfo* hass_createSelectEntityIndexedCustom(const char* state_topic, const char* command_topic, int numoptions,
-	const char* options[], const char* title, char* value_template, char* command_template) {
-	HassDeviceInfo* info = hass_init_device_info(HASS_SELECT, 0, NULL, NULL, 0, title);
+
+HassDeviceInfo* hass_createGarageEntity(const char* state_topic, const char* command_topic,
+	const char *title) {
+	HassDeviceInfo* info = hass_init_device_info(HASS_GARAGE, 0, NULL, NULL, 0, title);
 
 	cJSON_AddStringToObject(info->root, "name", title);
 	cJSON_AddStringToObject(info->root, "unique_id", title);
+	cJSON_AddStringToObject(info->root, "device_class", "garage");
+	cJSON_AddStringToObject(info->root, "state_topic", state_topic);
+	cJSON_AddStringToObject(info->root, "command_topic", command_topic);
+	// publish [Topic] [Value]
+	// publish 1 open
+	// publish 1 closed
+	// publish 1 opening  
+	// obk0696FB33/[Topic]/get
+	cJSON_AddStringToObject(info->root, "payload_open", "OPEN");
+	cJSON_AddStringToObject(info->root, "payload_close", "CLOSE");
+	cJSON_AddStringToObject(info->root, "payload_stop", "STOP");
+	cJSON_AddStringToObject(info->root, "state_open", "open");
+	cJSON_AddStringToObject(info->root, "state_closed", "closed");
+
+	sprintf(info->channel, "cover/%s/config", info->unique_id);
+	return info;
+}
+
+HassDeviceInfo* hass_createSelectEntityIndexedCustom(int index, const char* state_topic, const char* command_topic, int numoptions,
+	const char* options[], const char* title, char* value_template, char* command_template) {
+	HassDeviceInfo* info = hass_init_device_info(HASS_SELECT, index, NULL, NULL, 0, title);
+
+	// hass_init_device_info already wrote `name` (as "<channel label>_<title>")
+	// and `uniq_id`. Replace the name with just the title so the payload carries
+	// one `name`, and do not re-add unique_id - Home Assistant derives it from
+	// uniq_id and would overwrite anything added here anyway.
+	cJSON_ReplaceItemInObject(info->root, "name", cJSON_CreateString(title));
 	cJSON_AddStringToObject(info->root, "state_topic", state_topic);
 	cJSON_AddStringToObject(info->root, "command_topic", command_topic);
 
@@ -355,11 +396,9 @@ HassDeviceInfo* hass_createSelectEntityIndexedCustom(const char* state_topic, co
 	cJSON_AddStringToObject(info->root, "value_template", value_template);
 	cJSON_AddStringToObject(info->root, "command_template", command_template);
 
-	if (!CFG_HasFlag(OBK_FLAG_NOT_PUBLISH_AVAILABILITY)) {
-		cJSON_AddStringToObject(info->root, "availability_topic", "~/connected");
-		cJSON_AddStringToObject(info->root, "payload_available", "online");
-		cJSON_AddStringToObject(info->root, "payload_not_available", "offline");
-	}
+	// Availability is already published by hass_init_device_info as avty_t, which
+	// Home Assistant expands to availability_topic. Re-adding it here duplicated
+	// the field and bypassed the deep-sleep checks that guard the original.
 
 	sprintf(info->channel, "select/%s/config", info->unique_id);
 
@@ -374,8 +413,8 @@ HassDeviceInfo* hass_createHVAC(float min, float max, float step, const char **f
 	const char **swingOptions, int numSwingOptions, const char **swingHOptions, int numSwingHOptions) {
 	HassDeviceInfo* info = hass_init_device_info(HASS_HVAC, 0, NULL, NULL, 0, 0);
 
-	// Set the name for the HVAC device
-	cJSON_AddStringToObject(info->root, "name", "Smart Thermostat");
+	// Set the name for the HVAC device. A `name` already exists, so replace it.
+	cJSON_ReplaceItemInObject(info->root, "name", cJSON_CreateString("Smart Thermostat"));
 
 	// Set temperature unit
 	cJSON_AddStringToObject(info->root, "temperature_unit", "C");
@@ -446,10 +485,9 @@ HassDeviceInfo* hass_createHVAC(float min, float max, float step, const char **f
 		cJSON_AddItemToObject(info->root, "swing_modes", swing_modes);
 
 	}
-	// Set availability topic
-	cJSON_AddStringToObject(info->root, "availability_topic", "~/status");
-	cJSON_AddStringToObject(info->root, "payload_available", "online");
-	cJSON_AddStringToObject(info->root, "payload_not_available", "offline");
+	// Availability is published by hass_init_device_info as avty_t (~/connected,
+	// the MQTT will topic). ~/status is not a topic this firmware ever publishes,
+	// so whenever avty_t is suppressed this left the entity permanently offline.
 
 	// Update device configuration channel for HVAC
 	sprintf(info->channel, "climate/%s/config", info->unique_id);
@@ -461,6 +499,42 @@ HassDeviceInfo* hass_createHVAC(float min, float max, float step, const char **f
 
 	return info;
 }
+HassDeviceInfo* hass_createShutter(int index) {
+	HassDeviceInfo* info = hass_init_device_info(HASS_GARAGE, index, NULL, NULL, 0, 0);
+
+	char buffer[96];
+
+	//cJSON_AddStringToObject(info->root, "name", title);
+	//cJSON_AddStringToObject(info->root, "unique_id", title);
+	cJSON_AddStringToObject(info->root, "device_class", "garage");
+
+	if (0) {
+		sprintf(buffer, "~/shutterState%i/get", index);
+		cJSON_AddStringToObject(info->root, "state_topic", buffer);
+	}
+	sprintf(buffer, "cmnd/%s/ShutterMove%d", CFG_GetMQTTClientId(), index);
+	cJSON_AddStringToObject(info->root, "command_topic", buffer);
+
+	cJSON_AddStringToObject(info->root, "state_open", "open");
+	cJSON_AddStringToObject(info->root, "state_closed", "closed");
+	cJSON_AddStringToObject(info->root, "payload_open", "OPEN");
+	cJSON_AddStringToObject(info->root, "payload_close", "CLOSE");
+	cJSON_AddStringToObject(info->root, "payload_stop", "STOP");
+
+	if (1) {
+		sprintf(buffer, "~/shutterPos%i/get", index);
+		cJSON_AddStringToObject(info->root, "position_topic", buffer);
+		sprintf(buffer, "cmnd/%s/ShutterMove%d", CFG_GetMQTTClientId(), index);
+		cJSON_AddStringToObject(info->root, "set_position_topic", buffer);
+
+		cJSON_AddNumberToObject(info->root, "position_open", 100);
+		cJSON_AddNumberToObject(info->root, "position_closed", 0);
+	}
+
+	sprintf(info->channel, "cover/%s/config", info->unique_id);
+	return info;
+}
+
 /// @brief Initializes HomeAssistant device discovery storage with common values.
 /// @param type 
 /// @param index This is used to generate generate unique_id and name. 
@@ -575,6 +649,9 @@ HassDeviceInfo* hass_init_device_info(ENTITY_TYPE type, int index, const char* p
 			break;
 		case HASS_IP:
 			sprintf(g_hassBuffer, "IP");
+			break; 
+		case HASS_GARAGE:
+			sprintf(g_hassBuffer, "Garage");
 			break;
 		case ENERGY_SENSOR:
 			isSensor = true;
@@ -586,6 +663,14 @@ HassDeviceInfo* hass_init_device_info(ENTITY_TYPE type, int index, const char* p
 		case HASS_BUTTON:
 			sprintf(g_hassBuffer, "%s" , "");
 			break;
+#if ENABLE_DRIVER_IR_PROXY
+		case HASS_IRRECV:
+			sprintf(g_hassBuffer, "IR Receiver");
+			break;
+		case HASS_IRSEND:
+			sprintf(g_hassBuffer, "IR Transmitter");
+			break;
+#endif
 		case HASS_READONLYENUM:
 		default:
 			sprintf(g_hassBuffer, "%s", CHANNEL_GetLabel(index));
@@ -593,7 +678,8 @@ HassDeviceInfo* hass_init_device_info(ENTITY_TYPE type, int index, const char* p
 		}
 	}
 	if (title) {
-		if (type!=HASS_BUTTON) strcat(g_hassBuffer, "_");
+		if (type!=HASS_BUTTON) 
+			strcat(g_hassBuffer, "_");
 		strcat(g_hassBuffer, title);
 	}
 	cJSON_AddStringToObject(info->root, "name", g_hassBuffer);
@@ -606,12 +692,12 @@ HassDeviceInfo* hass_init_device_info(ENTITY_TYPE type, int index, const char* p
 	if (DRV_IsRunning("DoorSensor") == false && DRV_IsRunning("tmSensor") == false)
 #endif
 	{
-		if (!isSensor && !flagavty) {
+		if (!flagavty) {
 			cJSON_AddStringToObject(info->root, "avty_t", "~/connected");   //availability_topic, `online` value is broadcasted
 		}
 	}
 
-	if (!isSensor && type != HASS_TEXTFIELD) {	//Sensors (except binary_sensor) don't use payload 
+	if (!isSensor && type != HASS_TEXTFIELD && type != HASS_GARAGE) {	//Sensors (except binary_sensor) don't use payload 
 		if(type == HASS_BUTTON) {
 			cJSON_AddStringToObject(info->root, "payload_press", payload_on);
 		}
@@ -765,6 +851,31 @@ HassDeviceInfo* hass_init_light_device_info(ENTITY_TYPE type) {
 
 	cJSON_AddNumberToObject(info->root, "bri_scl", brightness_scale);	//brightness_scale
 
+#if ENABLE_DRIVER_PIXELANIM
+	if((DRV_IsRunning("SM16703P") || DRV_IsRunning("DMX")) && DRV_IsRunning("PixelAnim"))
+	{
+		cJSON_AddStringToObject(info->root, "fx_stat_t", "~/currentAnim/get");
+		sprintf(g_hassBuffer, "cmnd/%s/anim", CFG_GetMQTTClientId());
+		cJSON_AddStringToObject(info->root, "fx_cmd_t", g_hassBuffer);
+
+		char entry[64];
+		cJSON* fxmodes = cJSON_CreateArray();
+		cJSON_AddItemToArray(fxmodes, cJSON_CreateString("None"));
+		strcpy(g_hassBuffer, "{{ {");
+		strcat(g_hassBuffer, "'None':-1");
+		for(int i = 0; i < g_numAnims; i++)
+		{
+			const char* mode = g_anims[i].name;
+			cJSON_AddItemToArray(fxmodes, cJSON_CreateString(mode));
+			snprintf(entry, sizeof(entry), ",'%s':%d", g_anims[i].name, i);
+			strcat(g_hassBuffer, entry);
+		}
+		strcat(g_hassBuffer, "}[value] }}");
+		cJSON_AddItemToObject(info->root, "fx_list", fxmodes);
+		cJSON_AddItemToObject(info->root, "fx_cmd_tpl", cJSON_CreateString(g_hassBuffer));
+	}
+#endif
+
 	return info;
 }
 #endif
@@ -808,6 +919,7 @@ HassDeviceInfo* hass_init_energy_sensor_device_info(int index, int asensdataseti
 	//in twin mode, for ix0 is last OBK_CONSUMPTION_YESTERDAY, for ix1 ,OBK_CONSUMPTION_TODAY
 	if ((index > OBK_CONSUMPTION_STORED_LAST[asensdatasetix]) && (index <= OBK_CONSUMPTION__DAILY_LAST)) return info;
 #endif
+	if (index == OBK_FREQUENCY && !BL_HasEnergySensorReadingEx(asensdatasetix, index)) return info;
 	info = hass_init_device_info(ENERGY_METER_SENSOR, index, NULL, NULL, asensdatasetix, NULL);
 
 	cJSON_AddStringToObject(info->root, "dev_cla", DRV_GetEnergySensorNamesEx(asensdatasetix,index)->hass_dev_class);   //device_class=voltage,current,power, energy, timestamp
@@ -1131,12 +1243,12 @@ HassDeviceInfo* hass_init_sensor_device_info(ENTITY_TYPE type, int channel, int 
 /// @return 
 const char* hass_build_discovery_json(HassDeviceInfo* info) {
 	if (info == NULL) {
-		addLogAdv(LOG_ERROR, LOG_FEATURE_HASS, "ERROR: someone passed NULL pointer to hass_build_discovery_json\r\n");
+		addLogAdv(LOG_ERROR, LOG_FEATURE_HASS, "ERROR: someone passed NULL pointer to hass_build_discovery_json");
 		return "";
 	}
 	int bOk = cJSON_PrintPreallocated(info->root, info->json, HASS_JSON_SIZE, 0);
 	if (bOk == false) {
-		addLogAdv(LOG_ERROR, LOG_FEATURE_HASS, "ERROR: too long JSON in hass_build_discovery_json\r\n");
+		addLogAdv(LOG_ERROR, LOG_FEATURE_HASS, "ERROR: too long JSON in hass_build_discovery_json");
 		return "";
 	}
 	return info->json;
@@ -1147,7 +1259,7 @@ const char* hass_build_discovery_json(HassDeviceInfo* info) {
 void hass_free_device_info(HassDeviceInfo* info) {
 	if (info == NULL)
 		return;
-	//addLogAdv(LOG_DEBUG, LOG_FEATURE_HASS, "hass_free_device_info \r\n");
+	//addLogAdv(LOG_DEBUG, LOG_FEATURE_HASS, "hass_free_device_info ");
 
 	if (info->root != NULL) {
 		cJSON_Delete(info->root);

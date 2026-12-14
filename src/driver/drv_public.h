@@ -8,6 +8,7 @@ typedef enum energySensor_e {
 	OBK_VOLTAGE = OBK__FIRST, // must match order in cmd_public.h
 	OBK_CURRENT,
 	OBK_POWER,
+	OBK_FREQUENCY,
 	OBK_POWER_APPARENT,
 	OBK_POWER_REACTIVE,
 	OBK_POWER_FACTOR,
@@ -60,6 +61,7 @@ void DRV_StopDriver(const char* name);
 // right now only used by simulator
 void DRV_ShutdownAllDrivers();
 bool DRV_IsRunning(const char* name);
+void DRV_SavePowerMeterDriverStatistics(void);
 void DRV_OnChannelChanged(int channel, int iVal);
 #if PLATFORM_BK7231N
 void Strip_setMultiplePixel(uint32_t pixel, uint8_t *data, bool push);
@@ -76,6 +78,8 @@ void DRV_DGR_OnLedFinalColorsChange(byte rgbcw[5]);
 
 // OBK_POWER etc
 float DRV_GetReading(energySensor_t type);
+int BL_HasEnergySensorReadingEx(int asensdatasetix, energySensor_t type);
+int BL_HasEnergySensorReading(energySensor_t type);
 energySensorNames_t* DRV_GetEnergySensorNames(energySensor_t type);
 energySensorNames_t* DRV_GetEnergySensorNamesEx(int asensdatasetix, energySensor_t type);
 bool DRV_IsMeasuringPower();
@@ -86,6 +90,7 @@ bool DRV_IsSensor();
 void TuyaMCU_OnRGBCWChange(const float *rgbcw, int bLightEnableAll, int iLightMode, float brightnessRange01, float temperatureRange01);
 bool TuyaMCU_IsLEDRunning();
 
+void Shutter_MoveByIndex(int index, float frac, bool bStopOnDuplicate);
 
 #endif /* __DRV_PUBLIC_H__ */
 

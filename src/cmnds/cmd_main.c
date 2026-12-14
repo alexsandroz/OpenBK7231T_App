@@ -21,13 +21,19 @@ int cmd_uartInitIndex = 0;
 #if ENABLE_LITTLEFS
 #include "../littlefs/our_lfs.h"
 #endif
-#ifdef PLATFORM_BL602
+#if PLATFORM_BL602 && !PLATFORM_BL_NEW
 #include <wifi_mgmr_ext.h>
 #include "bl_flash.h"
 #include "bl602_hbn.h"
 #elif PLATFORM_LN882H
 #include <wifi.h>
 #include <power_mgmt/ln_pm.h>
+#elif PLATFORM_LN8825
+#include <wifi.h>
+#include <hal/hal_sleep.h>
+#define wifi_sta_set_powersave wifi_station_set_powersave
+#define ln_pm_sleep_mode_set hal_sleep_set_mode
+#define sysparam_sta_powersave_update(x)
 #elif PLATFORM_ESPIDF || PLATFORM_ESP8266
 #include "esp_wifi.h"
 #include "esp_sleep.h"
@@ -70,6 +76,10 @@ int g_sleepfactor = 1;
 #endif
 #elif PLATFORM_ECR6600
 #include "psm_system.h"
+#elif PLATFORM_GD32VW553
+#include "gd32vw55x.h"
+#include "gd32vw55x_platform.h"
+#include "log_uart.h"
 #endif
 
 #define HASH_SIZE 128
@@ -95,7 +105,7 @@ static int generateHashValue(const char* fname) {
 command_t* g_commands[HASH_SIZE] = { NULL };
 bool g_powersave;
 
-#if defined(PLATFORM_LN882H)
+#if defined(PLATFORM_LN882H) || PLATFORM_LN8825
 // this will be applied after WiFi connect
 int g_ln882h_pendingPowerSaveCommand = -1;
 
@@ -125,7 +135,7 @@ static commandResult_t CMD_PowerSave(const void* context, const char* cmd, const
 	if (Tokenizer_GetArgsCount() > 0) {
 		bOn = Tokenizer_GetArgInteger(0);
 	}
-#if (PLATFORM_LN882H)	
+#if PLATFORM_LN882H || PLATFORM_LN8825
 	ADDLOG_INFO(LOG_FEATURE_CMD, "CMD_PowerSave: will set to %i%s", bOn, Main_IsConnectedToWiFi() == 0 ? " after WiFi is connected" : "");
 #else
 	ADDLOG_INFO(LOG_FEATURE_CMD, "CMD_PowerSave: will set to %i", bOn);
@@ -134,32 +144,34 @@ static commandResult_t CMD_PowerSave(const void* context, const char* cmd, const
 
 #if defined(PLATFORM_BEKEN)
 	extern int bk_wlan_power_save_set_level(BK_PS_LEVEL level);
+
+	inline bool isBKSensitiveDriversRunning()
+	{
+		return PIN_FindPinIndexForRole(IOR_BL0937_CF, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_BL0937_CF1, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_BL0937_SEL, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_IRRecv, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_IRSend, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_IRRecv_nPup, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_RCRecv, -1) != -1
+			|| PIN_FindPinIndexForRole(IOR_RCRecv_nPup, -1) != -1;
+	}
+
 	if (bOn) {
 		BK_PS_LEVEL level = PS_RF_SLEEP_BIT;
-		if(PIN_FindPinIndexForRole(IOR_BL0937_CF, -1) == -1) level |= PS_MCU_SLEEP_BIT;
+		if(!isBKSensitiveDriversRunning()) level |= PS_MCU_SLEEP_BIT;
 		else bOn = 0;
 		bk_wlan_power_save_set_level(level);
 	}
 	else {
 		bk_wlan_power_save_set_level(0);
 	}
-#elif defined(PLATFORM_W600)
+#elif defined(PLATFORM_W600) || defined(PLATFORM_W800)
 	if (bOn) {
 		tls_wifi_set_psflag(1, 0);	//Enable powersave but don't save to flash
 	}
 	else {
 		tls_wifi_set_psflag(0, 0);	//Disable powersave but don't save to flash
-	}
-#elif defined(PLATFORM_W800)
-	if(bOn)
-	{
-		uint8_t enable = 1;
-		tls_param_set(TLS_PARAM_ID_PSM, (void*)&enable, false);
-	}
-	else
-	{
-		uint8_t enable = 0;
-		tls_param_set(TLS_PARAM_ID_PSM, (void*)&enable, false);
 	}
 #elif defined(PLATFORM_BL602)
 	if (bOn) {
@@ -168,7 +180,18 @@ static commandResult_t CMD_PowerSave(const void* context, const char* cmd, const
 	else {
 		wifi_mgmr_sta_ps_exit();
 	}
-#elif defined(PLATFORM_LN882H)
+#elif PLATFORM_BL_NEW
+	void bl_pm_enter_ps(void);
+	void bl_pm_exit_ps(void);
+	if(bOn)
+	{
+		bl_pm_enter_ps();
+	}
+	else
+	{
+		bl_pm_exit_ps();
+	}
+#elif defined(PLATFORM_LN882H) || PLATFORM_LN8825
 	// this will be applied after WiFi connect
 	if (Main_IsConnectedToWiFi() == 0){
 		g_ln882h_pendingPowerSaveCommand = bOn;
@@ -279,11 +302,12 @@ static commandResult_t CMD_PowerSave(const void* context, const char* cmd, const
 #endif
 		wifi_disable_powersave();
 	}
-#elif PLATFORM_XRADIO
+#elif PLATFORM_XRADIO && !PLATFORM_XR806 // XR806 has power save on by default, and this increases power consumption compared to default settings
 	if(g_powersave)
 	{
 		wlan_set_ps_mode(g_wlan_netif, 1);
 		wlan_ext_ps_cfg_t ps_cfg;
+		//wlan_ext_request(g_wlan_netif, WLAN_EXT_CMD_SET_BCN_WIN_US, 2300);
 		memset(&ps_cfg, 0, sizeof(wlan_ext_ps_cfg_t));
 		ps_cfg.ps_mode = 1;
 		ps_cfg.ps_idle_period = 40;
@@ -324,6 +348,31 @@ static commandResult_t CMD_PowerSave(const void* context, const char* cmd, const
 	{
 		wland_set_sta_sleep(0);
 	}
+#elif PLATFORM_GD32VW553
+	if(bOn)
+	{
+		//wifi_netlink_enable_vif_ps(0);
+		wifi_netlink_ps_mode_set(0, 0);
+		wifi_netlink_ps_mode_set(0, 1);
+	}
+	else
+	{
+		wifi_netlink_ps_mode_set(0, 0);
+	}
+#elif PLATFORM_ARMINO
+	if(bOn)
+	{
+		bk_wifi_ps_cmd_open(); // it's already on by default
+		if(bOn > 1) bk_wifi_send_listen_interval_req(10); // dtim 10
+		else bk_wifi_send_listen_interval_req(1);
+		if(bOn > 2) bk_pm_sleep_mode_set(PM_MODE_LOW_VOLTAGE);
+		//bk_wifi_send_sleep_mode_req(bOn); // 0, 1 or 2
+	}
+	else
+	{
+		bk_wifi_ps_cmd_close();
+		//bk_wifi_send_sleep_mode_req(0);
+	}
 #else
 	ADDLOG_INFO(LOG_FEATURE_CMD, "PowerSave is not implemented on this platform");
 #endif
@@ -343,6 +392,8 @@ static commandResult_t CMD_DeepSleep(const void* context, const char* cmd, const
 	}
 
 	timeMS = Tokenizer_GetArgInteger(0);
+
+	HAL_DisconnectFromWifi();
 #if defined(PLATFORM_BEKEN) && !defined(PLATFORM_BEKEN_NEW)
 	// It requires a define in SDK file:
 	// OpenBK7231T\platforms\bk7231t\bk7231t_os\beken378\func\include\manual_ps_pub.h
@@ -353,6 +404,10 @@ static commandResult_t CMD_DeepSleep(const void* context, const char* cmd, const
 	return CMD_RES_OK;
 #elif defined(PLATFORM_BEKEN_NEW)
 	PS_DEEP_CTRL_PARAM params;
+	// see PINS_BeginDeepSleepWithPinWakeUp() - the struct must be zeroed, or the
+	// SDK gets stack garbage for the GPIO maps and for lpo_32k_src (the RTC
+	// clock source), and the device wakes at a random time or not at all
+	memset(&params, 0, sizeof(params));
 	params.sleep_mode = MANUAL_MODE_IDLE;
 	params.wake_up_way = PS_DEEP_WAKEUP_RTC;
 	params.sleep_time = timeMS;
@@ -371,7 +426,7 @@ static commandResult_t CMD_DeepSleep(const void* context, const char* cmd, const
 #elif PLATFORM_XRADIO
 	HAL_Wakeup_SetTimer_mS(timeMS * DS_MS_TO_S);
 	pm_enter_mode(DEEP_SLEEP);
-#elif PLATFORM_BL602
+#elif PLATFORM_BL602 && !PLATFORM_BL_NEW
 	HBN_APP_CFG_Type cfg = {
 		.useXtal32k = 0,
 		.sleepTime = timeMS,
@@ -399,6 +454,46 @@ static commandResult_t CMD_DeepSleep(const void* context, const char* cmd, const
 	// this works fine, but wifi will not receive anything after waking up, and only full power cycle will fix it up.
 	drv_rtc_set_alarm_relative(timeMS * 1000 * 33);
 	psm_enter_deep_sleep();
+#elif PLATFORM_GD32VW553
+	delay_ms(50);
+	wifi_netlink_wifi_close();
+	rcu_periph_clock_disable(RCU_ADC);
+	rcu_periph_clock_disable(RCU_GPIOA);
+	rcu_periph_clock_disable(RCU_GPIOB);
+	rcu_periph_clock_disable(RCU_GPIOC);
+	rcu_periph_clock_disable(RCU_PKCAU);
+	rcu_periph_clock_disable(RCU_CAU);
+	rcu_periph_clock_disable(RCU_HAU);
+	trng_close(0);
+	uint32_t remaining = timeMS;
+	while(remaining > 0)
+	{
+		uint32_t chunk = remaining > 10 ? 10 : remaining;
+		uint32_t ticks = chunk * 430;
+		FWDGT_CTL = FWDGT_KEY_RELOAD;
+		HAL_Delay_us(75);
+		exti_init(RTC_WAKEUP_EXTI_LINE, EXTI_INTERRUPT, EXTI_TRIG_RISING);
+		rtc_flag_clear(RTC_STAT_WTF);
+		rtc_wakeup_disable();
+		rtc_wakeup_timer_set(ticks * 5);
+		rtc_wakeup_enable();
+		pmu_to_deepsleepmode(PMU_LDO_LOWPOWER, PMU_LOWDRIVER_ENABLE, WFI_CMD);
+
+		remaining -= chunk;
+	}
+	HAL_RebootModule();
+#elif PLATFORM_ARMINO
+	alarm_info_t deep_sleep_alarm = {
+		"deep_ps",
+		(rtc_tick_t)((uint32_t)(timeMS * 1000) * AON_RTC_MS_TICK_CNT),
+		1,
+		NULL,
+		NULL
+	};
+	bk_alarm_unregister(AON_RTC_ID_1, deep_sleep_alarm.name);
+	bk_alarm_register(AON_RTC_ID_1, &deep_sleep_alarm);
+	bk_pm_wakeup_source_set(PM_WAKEUP_SOURCE_INT_RTC, NULL);
+	bk_pm_sleep_mode_set(PM_MODE_DEEP_SLEEP);
 #endif
 
 	return CMD_RES_OK;
@@ -466,7 +561,10 @@ static commandResult_t CMD_Flags(const void* context, const char* cmd, const cha
 static commandResult_t CMD_HTTPOTA(const void* context, const char* cmd, const char* args, int cmdFlags) {
 
 	if (args && *args) {
-		OTA_RequestDownloadFromHTTP(args);
+		// Not started - a download already under way, say - is not "OK".
+		if (OTA_RequestDownloadFromHTTP(args) != 0) {
+			return CMD_RES_ERROR;
+		}
 	}
 	else {
 		ADDLOG_INFO(LOG_FEATURE_CMD, "Command requires 1 argument");
@@ -500,7 +598,7 @@ static commandResult_t CMD_ClearAll(const void* context, const char* cmd, const 
 	CMD_ClearAllHandlers(0, 0, 0, 0);
 	RepeatingEvents_Cmd_ClearRepeatingEvents(0, 0, 0, 0);
 #if defined(WINDOWS) || defined(PLATFORM_BL602) || defined(PLATFORM_BEKEN) || defined(PLATFORM_LN882H) \
- || defined(PLATFORM_ESPIDF) || defined(PLATFORM_TR6260) || defined(PLATFORM_REALTEK)
+ || defined(PLATFORM_ESPIDF) || defined(PLATFORM_TR6260) || defined(PLATFORM_REALTEK) || defined(PLATFORM_ARMINO)
 	CMD_resetSVM(0, 0, 0, 0);
 #endif
 
@@ -664,14 +762,14 @@ static commandResult_t CMD_SafeMode(const void* context, const char* cmd, const 
 
 
 void CMD_UARTConsole_Init() {
-#if PLATFORM_BEKEN
+#if PLATFORM_BEKEN || PLATFORM_ARMINO
 	UART_InitUART(115200, 0, false);
 	cmd_uartInitIndex = get_g_uart_init_counter();
 	UART_InitReceiveRingBuffer(512);
 #endif
 }
 void CMD_UARTConsole_Run() {
-#if PLATFORM_BEKEN
+#if PLATFORM_BEKEN || PLATFORM_ARMINO
 	char a;
 	int i;
 	int totalSize;
@@ -707,7 +805,7 @@ void CMD_UARTConsole_Run() {
 #endif
 }
 void CMD_RunUartCmndIfRequired() {
-#if PLATFORM_BEKEN
+#if PLATFORM_BEKEN || PLATFORM_ARMINO
 	if (CFG_HasFlag(OBK_FLAG_CMD_ACCEPT_UART_COMMANDS)) {
 		if (cmd_uartInitIndex && cmd_uartInitIndex == get_g_uart_init_counter()) {
 			CMD_UARTConsole_Run();
@@ -942,6 +1040,25 @@ commandResult_t CMD_DeepSleep_SetEdge(const void* context, const char* cmd, cons
 
 	return CMD_RES_OK;
 }
+static commandResult_t CMD_PowerSave_WFI(const void* context, const char* cmd, const char* args, int cmdFlags)
+{
+	int bOn = 1;
+	Tokenizer_TokenizeString(args, 0);
+
+	if(Tokenizer_GetArgsCount() > 0)
+	{
+		bOn = Tokenizer_GetArgInteger(0);
+	}
+	extern bool g_use_wfi;
+	g_use_wfi = (bOn);
+	return CMD_RES_OK;
+}
+
+static commandResult_t CMD_Disconnect(const void *context, const char *cmd, const char *args, int cmdFlags)
+{
+	HAL_DisconnectFromWifi();
+	return CMD_RES_OK;
+}
 
 #if MQTT_USE_TLS
 static commandResult_t CMD_WebServer(const void* context, const char* cmd, const char* args, int cmdFlags) {	
@@ -1024,6 +1141,11 @@ void CMD_Init_Early() {
 	//cmddetail:"fn":"CMD_PowerSave","file":"cmnds/cmd_main.c","requires":"",
 	//cmddetail:"examples":""}
 	CMD_RegisterCommand("PowerSave", CMD_PowerSave, NULL);
+	//cmddetail:{"name":"PowerSave_WFI","args":"[Optional 1 or 0, by default 1 is assumed]",
+	//cmddetail:"descr":"Extra power save by sleeping during idle. Available on Beken, BL602, XR8xx, Realteks, W600 and W800. Reduces current by 0.001-0.002A on Beken. Enabled by default on BL602/W600/W800 (SDK behaviour).",
+	//cmddetail:"fn":"CMD_PowerSave_WFI","file":"cmnds/cmd_main.c","requires":"",
+	//cmddetail:"examples":""}
+	CMD_RegisterCommand("PowerSave_WFI", CMD_PowerSave_WFI, NULL);
 	//cmddetail:{"name":"if","args":"[Condition]['then'][CommandA]['else'][CommandB]",
 	//cmddetail:"descr":"Executed a conditional. Condition should be single line. You must always use 'then' after condition. 'else' is optional. Use aliases or quotes for commands with spaces",
 	//cmddetail:"fn":"CMD_If","file":"cmnds/cmd_main.c","requires":"",
@@ -1117,6 +1239,12 @@ void CMD_Init_Early() {
 	//cmddetail:"examples":""}
 	CMD_RegisterCommand("IndexRefreshInterval", CMD_IndexRefreshInterval, NULL);
 
+	// cmddetail:{"name":"Disconnect","args":"",
+	// cmddetail:"descr":"WiFi disconnect",
+	// cmddetail:"fn":"CMD_Disconnect","file":"cmnds/cmd_main.c","requires":"",
+	// cmddetail:"examples":""}
+	CMD_RegisterCommand("Disconnect", CMD_Disconnect, NULL);
+
 #if MQTT_USE_TLS
 	//cmddetail:{"name":"WebServer","args":"[0 - Stop / 1 - Start]",
 	//cmddetail:"descr":"Setting state of WebServer",
@@ -1147,7 +1275,7 @@ void CMD_Init_Delayed() {
 	}
 #endif
 #if PLATFORM_BEKEN || WINDOWS || PLATFORM_BL602 || PLATFORM_ESPIDF || PLATFORM_ESP8266 \
-	|| PLATFORM_REALTEK || PLATFORM_ECR6600 || PLATFORM_XRADIO
+	|| PLATFORM_REALTEK || PLATFORM_ECR6600 || PLATFORM_XRADIO || PLATFORM_ARMINO
 	UART_AddCommands();
 #endif
 #if ENABLE_BL_TWIN

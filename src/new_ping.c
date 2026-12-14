@@ -23,7 +23,6 @@
 
 #else
 #include "lwip/timeouts.h"
-#include "lwip/prot/ip4.h"
 #endif
 #include "lwip/inet_chksum.h"
 
@@ -106,7 +105,7 @@ static void ping_send(struct raw_pcb *raw, const ip_addr_t *addr)
     ping_prepare_echo(iecho, (u16_t)ping_size);
 
 	if(bReceivedLastOneSend == 0) {
-		//addLogAdv(LOG_INFO,LOG_FEATURE_MAIN,"Ping lost: (total lost %i, recv %i)\r\n",ping_lost,ping_received);
+		//addLogAdv(LOG_INFO,LOG_FEATURE_MAIN,"Ping lost: (total lost %i, recv %i)",ping_lost,ping_received);
 		ping_lost++;
 
 	}
@@ -146,17 +145,23 @@ static void ping_timeout(void *arg)
 static u8_t ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
 {
 	unsigned int ms;
-  struct icmp_echo_hdr *iecho;
+	struct icmp_echo_hdr iecho;
   LWIP_UNUSED_ARG(arg);
   LWIP_UNUSED_ARG(pcb);
   LWIP_UNUSED_ARG(addr);
   LWIP_ASSERT("p != NULL", p != NULL);
 
-  if ((p->tot_len >= (PBUF_IP_HLEN + sizeof(struct icmp_echo_hdr))) &&
-      pbuf_header(p, -PBUF_IP_HLEN) == 0) {
-    iecho = (struct icmp_echo_hdr *)p->payload;
+#if PLATFORM_RTL8196C
+	// The RTL8196C lwIP shim provides contiguous receive buffers.
+	if ((p->tot_len >= (PBUF_IP_HLEN + sizeof(iecho))) &&
+		(p->len >= (PBUF_IP_HLEN + sizeof(iecho)))) {
+		memcpy(&iecho, (const u8_t *)p->payload + PBUF_IP_HLEN, sizeof(iecho));
+#else
+	if ((p->tot_len >= (PBUF_IP_HLEN + sizeof(struct icmp_echo_hdr))) &&
+		pbuf_copy_partial(p, &iecho, sizeof(iecho), PBUF_IP_HLEN) == sizeof(iecho)) {
+#endif
 
-    if ((iecho->id == PING_ID) && (iecho->seqno == lwip_htons(ping_seq_num))) {
+		if ((iecho.id == PING_ID) && (iecho.seqno == lwip_htons(ping_seq_num))) {
     //  LWIP_DEBUGF( PING_DEBUG, ("ping: recv "));
     // ip_addr_debug_print(PING_DEBUG, addr);
 	  ms = (sys_now()-ping_time);
@@ -164,16 +169,15 @@ static u8_t ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_a
 	  ping_received++;
 	bReceivedLastOneSend = 1;
 
-	//addLogAdv(LOG_INFO,LOG_FEATURE_MAIN,"Ping recv: %ims (total lost %i, recv %i)\r\n", ms,ping_lost,ping_received);
+	//addLogAdv(LOG_INFO,LOG_FEATURE_MAIN,"Ping recv: %ims (total lost %i, recv %i)", ms,ping_lost,ping_received);
 
-	//  addLogAdv(LOG_INFO,LOG_FEATURE_MAIN,"Ping recv: %ims\r\n", ms);
+	//  addLogAdv(LOG_INFO,LOG_FEATURE_MAIN,"Ping recv: %ims", ms);
 	Main_OnPingCheckerReply(ms);
       PING_RESULT(1);
       pbuf_free(p);
       return 1; /* eat the packet */
     }
-    /* not eaten, restore original packet */
-    pbuf_header(p, PBUF_IP_HLEN);
+		/* Unmatched packets remain unchanged for other raw callbacks. */
   }
 
   return 0; /* don't eat the packet */
